@@ -152,6 +152,54 @@ app.get("/api/analytics", async (req, res) => {
 });
 
 
+
+app.post("/api/ai/generate", requireOwnerKey, async (req, res) => {
+  try {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) return res.status(503).json({ success: false, error: "AI provider is not configured yet. Add GEMINI_API_KEY in Render Environment to enable real AI generation." });
+    const kind = String(req.body.kind || "script");
+    const idea = String(req.body.idea || "").trim();
+    const language = String(req.body.language || "Hindi and English");
+    const format = String(req.body.format || "Long cinematic film");
+    const genre = String(req.body.genre || "Cinematic adventure");
+    if (!idea || idea.length > 3000) return res.status(400).json({ success: false, error: "Enter a story idea (maximum 3,000 characters)." });
+    const tasks = {
+      story: "Create an original cinematic story outline with a strong hook, characters, conflict, 3-act structure, climax, and emotional ending.",
+      script: "Write a production-ready screenplay with scene headings, visual action, dialogue, sound cues, and a powerful opening and ending. Include narration only where useful.",
+      metadata: "Create 5 clickable but honest YouTube titles, a compelling description, relevant search keywords, hashtags, and a pinned comment. Avoid misleading claims.",
+      scenes: "Create a scene-by-scene visual production plan. For each scene include duration, location, camera framing, action, dialogue or voiceover, sound design, and a detailed text-to-video prompt."
+    };
+    if (!tasks[kind]) return res.status(400).json({ success: false, error: "Unsupported generation type." });
+    const prompt = [
+      "You are IGRIS, a professional original-film and YouTube production assistant.",
+      "Create original material only. Do not imitate living artists or existing copyrighted franchises.",
+      "Channel preferences: original cinematic films in Hindi and English; genres include mafia/gangster, action, science fiction, horror, mystery, fantasy, superhero, and adventure.",
+      "Sheru Bhai is an original character: a white, muscular, lion-faced trillionaire mafia boss. Use him only when relevant to the idea.",
+      "Language: " + language + ". Format: " + format + ". Genre: " + genre + ".",
+      "Task: " + tasks[kind],
+      "Story idea: " + idea,
+      "Make the result practical for a small creator and clearly label any assumptions."
+    ].join("\n\n");
+    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=" + encodeURIComponent(apiKey), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.85, maxOutputTokens: 7000 } }),
+      signal: AbortSignal.timeout(90000)
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      console.error("Gemini generation failed:", response.status, JSON.stringify(data).slice(0, 800));
+      return res.status(502).json({ success: false, error: "AI provider request failed. Check the Gemini API key, model availability, and usage limits." });
+    }
+    const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("\n").trim();
+    if (!text) return res.status(502).json({ success: false, error: "AI returned an empty response. Try again." });
+    res.json({ success: true, kind, text, model: "gemini-3.8-flash" });
+  } catch (err) {
+    console.error("IGRIS AI generation error:", err.message);
+    res.status(502).json({ success: false, error: "AI generation failed or timed out. Try again." });
+  }
+});
+
 app.post("/api/videos/upload", requireOwnerKey, videoUpload.single("video"), async (req, res) => {
   const tempPath = req.file?.path;
   try {
