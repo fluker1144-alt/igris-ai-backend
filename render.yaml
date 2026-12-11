@@ -1,0 +1,9 @@
+
+services:
+  - type: web
+    name: igris-ai-backend
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
