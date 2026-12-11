@@ -121,7 +121,8 @@ async function loadTokens() {
   const response = await fetch(
     `${tableUrl}?id=eq.google&select=encrypted_tokens,iv,auth_tag`,
     {
-      headers: supabaseHeaders()
+      headers: supabaseHeaders(),
+      signal: AbortSignal.timeout(10000)
     }
   );
 
@@ -155,7 +156,8 @@ async function saveTokens(tokens) {
         id: "google",
         ...encrypted,
         updated_at: new Date().toISOString()
-      })
+      }),
+      signal: AbortSignal.timeout(10000)
     }
   );
 
@@ -382,21 +384,25 @@ app.get("/auth/google/callback", async (req, res) => {
   }
 });
 
-async function startServer() {
-  try {
-    const savedTokens = await loadTokens();
-
-    if (savedTokens) {
-      youtubeTokens = savedTokens;
-      oauth2Client.setCredentials(savedTokens);
-      console.log("Saved Google authorization restored.");
-    }
-  } catch (err) {
-    console.error("Could not restore saved tokens:", err.message);
-  }
-
+function startServer() {
   app.listen(PORT, () => {
-    console.log(`IGRIS backend running on port ${PORT}`);
+    console.log(`IGRIS backend listening on port ${PORT}`);
+
+    // Restore saved credentials after the HTTP server is listening.
+    // This prevents a slow storage request from causing deployment timeouts.
+    loadTokens()
+      .then((savedTokens) => {
+        if (savedTokens) {
+          youtubeTokens = savedTokens;
+          oauth2Client.setCredentials(savedTokens);
+          console.log("Saved Google authorization restored.");
+        } else {
+          console.log("No saved Google authorization found.");
+        }
+      })
+      .catch((err) => {
+        console.error("Could not restore saved tokens:", err.message);
+      });
   });
 }
 
