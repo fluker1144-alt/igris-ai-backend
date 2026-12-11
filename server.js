@@ -204,6 +204,59 @@ app.get("/api/storage-check", async (req, res) => {
   }
 });
 
+app.get("/api/channel", async (req, res) => {
+  if (!youtubeTokens) {
+    return res.status(401).json({
+      success: false,
+      error: "YouTube is not connected"
+    });
+  }
+
+  try {
+    oauth2Client.setCredentials(youtubeTokens);
+
+    const youtube = google.youtube({
+      version: "v3",
+      auth: oauth2Client
+    });
+
+    const response = await youtube.channels.list({
+      part: ["snippet", "statistics", "contentDetails"],
+      mine: true
+    });
+
+    const channel = response.data.items?.[0];
+
+    if (!channel) {
+      return res.status(404).json({
+        success: false,
+        error: "No YouTube channel was found for this Google account"
+      });
+    }
+
+    res.json({
+      success: true,
+      channel: {
+        id: channel.id,
+        title: channel.snippet?.title || "",
+        description: channel.snippet?.description || "",
+        customUrl: channel.snippet?.customUrl || "",
+        thumbnail: channel.snippet?.thumbnails?.default?.url || "",
+        subscribers: channel.statistics?.subscriberCount || "0",
+        views: channel.statistics?.viewCount || "0",
+        videoCount: channel.statistics?.videoCount || "0",
+        uploadsPlaylistId: channel.contentDetails?.relatedPlaylists?.uploads || ""
+      }
+    });
+  } catch (err) {
+    console.error("YouTube channel request failed:", err.message);
+    res.status(502).json({
+      success: false,
+      error: "Could not retrieve YouTube channel information. Check API access and Render logs."
+    });
+  }
+});
+
 app.get("/auth/google", (req, res) => {
   const state = crypto.randomBytes(32).toString("hex");
 
