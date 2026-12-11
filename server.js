@@ -191,6 +191,19 @@ app.get("/api/channel", async (req, res) => {
   }
 });
 
+app.get("/api/trends", requireOwnerKey, async (req, res) => {
+  if (!youtubeTokens) return res.status(401).json({ success: false, error: "Connect YouTube first." });
+  try {
+    oauth2Client.setCredentials(youtubeTokens);
+    const youtube = google.youtube({ version: "v3", auth: oauth2Client });
+    const response = await youtube.videos.list({ part: ["snippet", "statistics"], chart: "mostPopular", regionCode: "IN", maxResults: 15 });
+    const trends = (response.data.items || []).map(item => ({ title: item.snippet?.title || "", channel: item.snippet?.channelTitle || "", categoryId: item.snippet?.categoryId || "", views: Number(item.statistics?.viewCount || 0) })).filter(item => item.title);
+    res.json({ success: true, region: "IN", source: "YouTube mostPopular", checkedAt: new Date().toISOString(), trends });
+  } catch (err) {
+    console.error("YouTube trend request failed:", err.message);
+    res.status(502).json({ success: false, error: "YouTube trend data is temporarily unavailable. Try again later." });
+  }
+});
 app.get("/api/analytics", async (req, res) => {
   if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected" });
   try {
@@ -223,7 +236,8 @@ app.post("/api/ai/generate", requireOwnerKey, async (req, res) => {
       story: "Create an original cinematic story outline with a strong hook, characters, conflict, 3-act structure, climax, and emotional ending.",
       script: "Write a production-ready screenplay with scene headings, visual action, dialogue, sound cues, and a powerful opening and ending. Include narration only where useful.",
       metadata: "Create 5 clickable but honest YouTube titles, a compelling description, relevant search keywords, hashtags, and a pinned comment. Avoid misleading claims.",
-      scenes: "Create a scene-by-scene visual production plan. For each scene include duration, location, camera framing, action, dialogue or voiceover, sound design, and a detailed text-to-video prompt."
+      scenes: "Create a scene-by-scene visual production plan. For each scene include duration, location, camera framing, action, dialogue or voiceover, sound design, and a detailed text-to-video prompt.",
+      complete: "Create a COMPLETE READY-TO-PRODUCE YouTube package in one response. Use exact headings: 1 TREND ANGLE; 2 ORIGINAL TITLE; 3 STORY LOGLINE; 4 FULL SCREENPLAY with scene headings, visual action, dialogue, voiceover and sound cues; 5 SCENE-BY-SCENE VIDEO PROMPTS with continuity, aspect ratio, duration and camera movement; 6 COMPLETE VOICEOVER SCRIPT; 7 FIVE YOUTUBE TITLE OPTIONS; 8 DESCRIPTION; 9 COMMA-SEPARATED TAGS; 10 HASHTAGS; 11 THUMBNAIL PROMPT; 12 FINAL PRODUCTION CHECKLIST. Make it complete enough to produce without extra writing. Keep language consistent with requested language and adapt length to format. Never claim a video file has been rendered."
     };
     if (!tasks[kind]) return res.status(400).json({ success: false, error: "Unsupported generation type." });
     const prompt = [
@@ -233,6 +247,7 @@ app.post("/api/ai/generate", requireOwnerKey, async (req, res) => {
       "Sheru Bhai is an original character: a white, muscular, lion-faced trillionaire mafia boss. Use him only when relevant to the idea.",
       "Language: " + language + ". Format: " + format + ". Genre: " + genre + ".",
       "Task: " + tasks[kind],
+      "Current India YouTube trend signals (use only for broad themes, do not copy titles, scripts, characters, or thumbnails): " + String(req.body.trendContext || "No trend feed supplied; use broad durable audience interests.").slice(0, 4000),
       "Story idea: " + idea,
       "Make the result practical for a small creator and clearly label any assumptions."
     ].join("\n\n");
