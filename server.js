@@ -106,7 +106,7 @@ async function saveTokens(tokens) {
 }
 
 app.get("/", (req, res) => res.json({ name: "IGRIS AI Manager", status: "Backend running", version: "2.0.0" }));
-app.get("/api/health", (req, res) => res.json({ success: true, youtube: youtubeTokens ? "Connected" : "Not connected", storage: storageReady ? "Verified" : "Not verified", publishing: "Approval required" }));
+app.get("/api/health", (req, res) => res.json({ success: true, youtube: youtubeTokens ? "Connected" : "Not connected", storage: storageReady ? "Verified" : "Not verified", ai: process.env.GEMINI_API_KEY ? "Configured" : "Not configured", videoUpload: Boolean(youtubeTokens), analytics: Boolean(youtubeTokens), publishing: "Approval required", publicAutoPublish: false }));
 
 app.get("/api/storage-check", async (req, res) => {
   try {
