@@ -53,6 +53,7 @@ const oauth2Client = new google.auth.OAuth2(
 );
 
 let youtubeTokens = null;
+let storageReady = false;
 const pendingStates = new Map();
 
 const scopes = [
@@ -135,7 +136,9 @@ async function loadTokens() {
     return null;
   }
 
-  return decryptTokens(rows[0]);
+  const tokens = decryptTokens(rows[0]);
+  storageReady = true;
+  return tokens;
 }
 
 async function saveTokens(tokens) {
@@ -159,6 +162,8 @@ async function saveTokens(tokens) {
   if (!response.ok) {
     throw new Error(`Supabase save failed: ${response.status}`);
   }
+
+  storageReady = true;
 }
 
 app.get("/", (req, res) => {
@@ -173,9 +178,30 @@ app.get("/api/health", (req, res) => {
   res.json({
     success: true,
     youtube: youtubeTokens ? "Connected" : "Not connected",
-    storage: "Supabase encrypted token storage enabled",
+    storage: storageReady ? "Verified" : "Not verified",
     publishing: "Approval required"
   });
+});
+
+app.get("/api/storage-check", async (req, res) => {
+  try {
+    const savedTokens = await loadTokens();
+
+    res.json({
+      success: true,
+      saved: Boolean(savedTokens),
+      decryptable: Boolean(savedTokens),
+      refreshTokenSaved: Boolean(savedTokens?.refresh_token),
+      storage: "Supabase encrypted token record checked"
+    });
+  } catch (err) {
+    console.error("Storage check failed:", err.message);
+    res.status(503).json({
+      success: false,
+      saved: false,
+      storage: "Storage check failed"
+    });
+  }
 });
 
 app.get("/auth/google", (req, res) => {
