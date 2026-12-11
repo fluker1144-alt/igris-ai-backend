@@ -4,6 +4,9 @@ const express = require("express");
 const cors = require("cors");
 const crypto = require("crypto");
 const { google } = require("googleapis");
+const multer = require("multer");
+const fs = require("fs");
+const os = require("os");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -42,6 +45,18 @@ const oauth2Client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, proces
 let youtubeTokens = null;
 let storageReady = false;
 const pendingStates = new Map();
+const videoUpload = multer({ dest: os.tmpdir(), limits: { fileSize: 512 * 1024 * 1024 }, fileFilter: (req, file, cb) => cb(null, /^video\//i.test(file.mimetype)) });
+
+function requireOwnerKey(req, res, next) {
+  const expected = process.env.IGRIS_OWNER_KEY || "";
+  const supplied = req.get("x-igris-owner-key") || "";
+  const a = Buffer.from(expected);
+  const b = Buffer.from(supplied);
+  if (!expected || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(401).json({ success: false, error: "Owner authorization required. Enter your IGRIS owner key in the dashboard." });
+  }
+  next();
+}
 const scopes = [
   "https://www.googleapis.com/auth/youtube.readonly",
   "https://www.googleapis.com/auth/youtube.upload",
@@ -133,6 +148,48 @@ app.get("/api/analytics", async (req, res) => {
   } catch (err) {
     console.error("YouTube analytics request failed:", err.message);
     res.status(502).json({ success: false, error: "Could not retrieve YouTube analytics. Confirm YouTube Analytics API is enabled in Google Cloud and try again." });
+  }
+});
+
+
+app.post("/api/videos/upload", requireOwnerKey, videoUpload.single("video"), async (req, res) => {
+  const tempPath = req.file?.path;
+  try {
+    if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected." });
+    if (!req.file) return res.status(400).json({ success: false, error: "Choose a video file first." });
+    const title = String(req.body.title || "").trim();
+    const description = String(req.body.description || "").trim();
+    const privacyStatus = String(req.body.privacyStatus || "private");
+    const publicApproved = req.body.publicApproved === "true";
+    if (!title || title.length > 100) return res.status(400).json({ success: false, error: "Title is required and must be 100 characters or fewer." });
+    if (description.length > 5000) return res.status(400).json({ success: false, error: "Description must be 5,000 characters or fewer." });
+    if (!["private", "unlisted", "public"].includes(privacyStatus)) return res.status(400).json({ success: false, error: "Invalid privacy setting." });
+    if (privacyStatus === "public" && !publicApproved) return res.status(403).json({ success: false, error: "Public upload requires a separate owner approval." });
+    oauth2Client.setCredentials(youtubeTokens);
+    const youtube = google.youtube({ version: "v3", auth: oauth2Client });
+    const result = await youtube.videos.insert({
+      part: ["snippet", "status"],
+      requestBody: {
+        snippet: { title, description, categoryId: "24" },
+        status: { privacyStatus, selfDeclaredMadeForKids: false }
+      },
+      media: { mimeType: req.file.mimetype, body: fs.createReadStream(req.file.path) }
+    });
+    res.status(201).json({
+      success: true,
+      video: {
+        id: result.data.id,
+        title: result.data.snippet?.title || title,
+        privacyStatus: result.data.status?.privacyStatus || privacyStatus,
+        url: result.data.id ? "https://www.youtube.com/watch?v=" + result.data.id : null
+      },
+      message: privacyStatus === "public" ? "Video uploaded publicly after owner approval." : "Video uploaded. It is not public."
+    });
+  } catch (err) {
+    console.error("YouTube video upload failed:", err.message);
+    res.status(502).json({ success: false, error: "YouTube upload failed. Check file format, file size, OAuth permissions, and Render logs." });
+  } finally {
+    if (tempPath) fs.promises.unlink(tempPath).catch(() => {});
   }
 });
 
