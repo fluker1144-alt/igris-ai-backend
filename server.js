@@ -257,6 +257,53 @@ app.get("/api/channel", async (req, res) => {
   }
 });
 
+app.get("/api/analytics", async (req, res) => {
+  if (!youtubeTokens) {
+    return res.status(401).json({
+      success: false,
+      error: "YouTube is not connected"
+    });
+  }
+
+  try {
+    oauth2Client.setCredentials(youtubeTokens);
+
+    const analytics = google.youtubeAnalytics({
+      version: "v2",
+      auth: oauth2Client
+    });
+
+    const end = new Date(Date.now() - 86400000);
+    const start = new Date(Date.now() - 28 * 86400000);
+    const formatDate = (date) => date.toISOString().slice(0, 10);
+
+    const response = await analytics.reports.query({
+      ids: "channel==MINE",
+      startDate: formatDate(start),
+      endDate: formatDate(end),
+      metrics: "views,estimatedMinutesWatched,averageViewDuration,subscribersGained,subscribersLost",
+      dimensions: "day",
+      sort: "day"
+    });
+
+    res.json({
+      success: true,
+      period: {
+        startDate: formatDate(start),
+        endDate: formatDate(end)
+      },
+      columnHeaders: response.data.columnHeaders || [],
+      rows: response.data.rows || []
+    });
+  } catch (err) {
+    console.error("YouTube analytics request failed:", err.message);
+    res.status(502).json({
+      success: false,
+      error: "Could not retrieve YouTube analytics. Confirm YouTube Analytics API is enabled in Google Cloud and try again."
+    });
+  }
+});
+
 app.get("/auth/google", (req, res) => {
   const state = crypto.randomBytes(32).toString("hex");
 
