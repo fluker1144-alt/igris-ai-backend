@@ -15,14 +15,45 @@ app.use(cors({
 
 app.use(express.json());
 
+const required = [
+  "GOOGLE_CLIENT_ID",
+  "GOOGLE_CLIENT_SECRET",
+  "GOOGLE_REDIRECT_URI",
+  "SUPABASE_URL",
+  "SUPABASE_SECRET_KEY",
+  "TOKEN_ENCRYPTION_KEY"
+];
+
+for (const name of required) {
+  if (!process.env[name]) {
+    throw new Error(`Missing environment variable: ${name}`);
+  }
+}
+
+const encryptionKey = Buffer.from(
+  process.env.TOKEN_ENCRYPTION_KEY,
+  "hex"
+);
+
+if (
+  encryptionKey.length !== 32 ||
+  !/^[a-fA-F0-9]{64}$/.test(process.env.TOKEN_ENCRYPTION_KEY)
+) {
+  throw new Error("TOKEN_ENCRYPTION_KEY must be 64 hexadecimal characters.");
+}
+
+const supabaseUrl = process.env.SUPABASE_URL.replace(/\/$/, "");
+const supabaseKey = process.env.SUPABASE_SECRET_KEY;
+const tableUrl = `${supabaseUrl}/rest/v1/igris_google_tokens`;
+
 const oauth2Client = new google.auth.OAuth2(
   process.env.GOOGLE_CLIENT_ID,
   process.env.GOOGLE_CLIENT_SECRET,
   process.env.GOOGLE_REDIRECT_URI
 );
 
-const pendingStates = new Map();
 let youtubeTokens = null;
+const pendingStates = new Map();
 
 const scopes = [
   "https://www.googleapis.com/auth/youtube.readonly",
@@ -30,11 +61,111 @@ const scopes = [
   "https://www.googleapis.com/auth/yt-analytics.readonly"
 ];
 
+function supabaseHeaders(extra = {}) {
+  return {
+    apikey: supabaseKey,
+    Authorization: `Bearer ${supabaseKey}`,
+    "Content-Type": "application/json",
+    ...extra
+  };
+}
+
+function encryptTokens(tokens) {
+  const iv = crypto.randomBytes(12);
+
+  const cipher = crypto.createCipheriv(
+    "aes-256-gcm",
+    encryptionKey,
+    iv
+  );
+
+  let encrypted = cipher.update(
+    JSON.stringify(tokens),
+    "utf8",
+    "hex"
+  );
+
+  encrypted += cipher.final("hex");
+
+  return {
+    encrypted_tokens: encrypted,
+    iv: iv.toString("hex"),
+    auth_tag: cipher.getAuthTag().toString("hex")
+  };
+}
+
+function decryptTokens(row) {
+  const decipher = crypto.createDecipheriv(
+    "aes-256-gcm",
+    encryptionKey,
+    Buffer.from(row.iv, "hex")
+  );
+
+  decipher.setAuthTag(
+    Buffer.from(row.auth_tag, "hex")
+  );
+
+  let decrypted = decipher.update(
+    row.encrypted_tokens,
+    "hex",
+    "utf8"
+  );
+
+  decrypted += decipher.final("utf8");
+
+  return JSON.parse(decrypted);
+}
+
+async function loadTokens() {
+  const response = await fetch(
+    `${tableUrl}?id=eq.google&select=encrypted_tokens,iv,auth_tag`,
+    {
+      headers: supabaseHeaders()
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Supabase load failed: ${response.status}`);
+  }
+
+  const rows = await response.json();
+
+  if (!rows.length) {
+    console.log("No saved Google authorization found.");
+    return null;
+  }
+
+  return decryptTokens(rows[0]);
+}
+
+async function saveTokens(tokens) {
+  const encrypted = encryptTokens(tokens);
+
+  const response = await fetch(
+    `${tableUrl}?on_conflict=id`,
+    {
+      method: "POST",
+      headers: supabaseHeaders({
+        Prefer: "resolution=merge-duplicates,return=minimal"
+      }),
+      body: JSON.stringify({
+        id: "google",
+        ...encrypted,
+        updated_at: new Date().toISOString()
+      })
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(`Supabase save failed: ${response.status}`);
+  }
+}
+
 app.get("/", (req, res) => {
   res.json({
     name: "IGRIS AI Manager",
     status: "Backend running",
-    version: "1.0.0"
+    version: "2.0.0"
   });
 });
 
@@ -42,18 +173,12 @@ app.get("/api/health", (req, res) => {
   res.json({
     success: true,
     youtube: youtubeTokens ? "Connected" : "Not connected",
+    storage: "Supabase encrypted token storage enabled",
     publishing: "Approval required"
   });
 });
 
-// Start Google authorization
 app.get("/auth/google", (req, res) => {
-  if (!process.env.GOOGLE_CLIENT_ID ||
-      !process.env.GOOGLE_CLIENT_SECRET ||
-      !process.env.GOOGLE_REDIRECT_URI) {
-    return res.status(500).send("Google OAuth environment variables are missing.");
-  }
-
   const state = crypto.randomBytes(32).toString("hex");
 
   pendingStates.set(state, Date.now());
@@ -68,47 +193,85 @@ app.get("/auth/google", (req, res) => {
   res.redirect(authUrl);
 });
 
-// Google OAuth callback
 app.get("/auth/google/callback", async (req, res) => {
   const { code, state, error } = req.query;
 
   if (error) {
-    return res.status(400).send("Google authorization was not completed.");
+    return res.status(400).send(
+      "Google authorization was not completed."
+    );
   }
 
   const createdAt = pendingStates.get(state);
   pendingStates.delete(state);
 
-  if (!createdAt || Date.now() - createdAt > 10 * 60 * 1000) {
-    return res.status(400).send("Invalid or expired authorization request. Please try again.");
+  if (
+    !createdAt ||
+    Date.now() - createdAt > 10 * 60 * 1000
+  ) {
+    return res.status(400).send(
+      "Invalid or expired authorization. Please try again."
+    );
   }
 
   if (!code) {
-    return res.status(400).send("Authorization code missing.");
+    return res.status(400).send(
+      "Authorization code missing."
+    );
   }
 
   try {
     const { tokens } = await oauth2Client.getToken(code);
 
+    const previousTokens = youtubeTokens || await loadTokens();
+
+    if (!tokens.refresh_token && previousTokens?.refresh_token) {
+      tokens.refresh_token = previousTokens.refresh_token;
+    }
+
+    await saveTokens(tokens);
+
     youtubeTokens = tokens;
+    oauth2Client.setCredentials(tokens);
 
     res.send(`
       <!DOCTYPE html>
       <html>
-      <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+      </head>
       <body style="background:#090910;color:white;font-family:Arial;text-align:center;padding:40px">
         <h2>IGRIS Google Authorization Successful</h2>
-        <p>Your Google authorization was received.</p>
+        <p>Your encrypted Google tokens were saved.</p>
         <p>YouTube publishing still requires your approval.</p>
       </body>
       </html>
     `);
   } catch (err) {
-    console.error("Google OAuth error:", err.message);
-    res.status(500).send("Google authorization failed. Check backend configuration.");
+    console.error("Google authorization or storage failed:", err.message);
+
+    res.status(500).send(
+      "Authorization or secure storage failed. Check Render logs."
+    );
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`IGRIS backend running on port ${PORT}`);
-});
+async function startServer() {
+  try {
+    const savedTokens = await loadTokens();
+
+    if (savedTokens) {
+      youtubeTokens = savedTokens;
+      oauth2Client.setCredentials(savedTokens);
+      console.log("Saved Google authorization restored.");
+    }
+  } catch (err) {
+    console.error("Could not restore saved tokens:", err.message);
+  }
+
+  app.listen(PORT, () => {
+    console.log(`IGRIS backend running on port ${PORT}`);
+  });
+}
+
+startServer();
