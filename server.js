@@ -15,7 +15,7 @@ const PORT = process.env.PORT || 3000;
 // Reflect the requesting origin; no cookies or credentialed CORS are used.
 app.use(cors({ origin: true }));
 
-app.use(express.json());
+app.use(express.json({ limit: "5mb" }));
 
 const required = [
   "GOOGLE_CLIENT_ID",
@@ -115,6 +115,62 @@ app.get("/api/storage-check", async (req, res) => {
   } catch (err) {
     console.error("Storage check failed:", err.message);
     res.status(503).json({ success: false, saved: false, storage: "Storage check failed" });
+  }
+});
+
+
+const IGRIS_PROJECT_BUCKET = "igris-private";
+const IGRIS_PROJECT_OBJECT = "projects/owner-projects.json";
+
+async function ensureProjectsBucket() {
+  const bucketUrl = `${supabaseUrl}/storage/v1/bucket/${IGRIS_PROJECT_BUCKET}`;
+  const check = await fetch(bucketUrl, { headers: supabaseHeaders(), signal: AbortSignal.timeout(10000) });
+  if (check.ok) return;
+  if (check.status !== 404) throw new Error(`Supabase project bucket check failed: ${check.status}`);
+  const created = await fetch(`${supabaseUrl}/storage/v1/bucket`, {
+    method: "POST",
+    headers: supabaseHeaders(),
+    body: JSON.stringify({ id: IGRIS_PROJECT_BUCKET, name: IGRIS_PROJECT_BUCKET, public: false, file_size_limit: 4194304, allowed_mime_types: ["application/json"] }),
+    signal: AbortSignal.timeout(10000)
+  });
+  if (!created.ok && created.status !== 409) throw new Error(`Supabase project bucket creation failed: ${created.status}`);
+}
+
+app.get("/api/projects", requireOwnerKey, async (req, res) => {
+  try {
+    await ensureProjectsBucket();
+    const response = await fetch(`${supabaseUrl}/storage/v1/object/${IGRIS_PROJECT_BUCKET}/${IGRIS_PROJECT_OBJECT}`, {
+      headers: supabaseHeaders(),
+      signal: AbortSignal.timeout(15000)
+    });
+    if (response.status === 404) return res.json({ success: true, projects: [], updatedAt: null });
+    if (!response.ok) throw new Error(`Supabase project download failed: ${response.status}`);
+    const saved = await response.json();
+    res.json({ success: true, projects: Array.isArray(saved.projects) ? saved.projects : [], updatedAt: saved.updatedAt || null });
+  } catch (err) {
+    console.error("IGRIS project load failed:", err.message);
+    res.status(503).json({ success: false, error: "Secure project sync is unavailable. Your local projects remain on this device." });
+  }
+});
+
+app.put("/api/projects", requireOwnerKey, async (req, res) => {
+  try {
+    const projects = req.body?.projects;
+    if (!Array.isArray(projects) || projects.length > 100) return res.status(400).json({ success: false, error: "Send a project list containing at most 100 items." });
+    const payload = JSON.stringify({ projects, updatedAt: new Date().toISOString() });
+    if (Buffer.byteLength(payload, "utf8") > 4 * 1024 * 1024) return res.status(413).json({ success: false, error: "Project backup exceeds the 4 MB limit. Export older projects first." });
+    await ensureProjectsBucket();
+    const response = await fetch(`${supabaseUrl}/storage/v1/object/${IGRIS_PROJECT_BUCKET}/${IGRIS_PROJECT_OBJECT}`, {
+      method: "POST",
+      headers: supabaseHeaders({ "x-upsert": "true", "Content-Type": "application/json" }),
+      body: payload,
+      signal: AbortSignal.timeout(20000)
+    });
+    if (!response.ok) throw new Error(`Supabase project upload failed: ${response.status}`);
+    res.json({ success: true, count: projects.length, updatedAt: JSON.parse(payload).updatedAt });
+  } catch (err) {
+    console.error("IGRIS project save failed:", err.message);
+    res.status(503).json({ success: false, error: "Secure project sync failed. Your local projects remain on this device." });
   }
 });
 
