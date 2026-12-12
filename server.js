@@ -468,9 +468,24 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
 
     const voice = /hindi/i.test(language) ? "hi-IN-MadhurNeural" : "en-GB-RyanNeural";
     const lang = /hindi/i.test(language) ? "hi-IN" : "en-GB";
-    const tts = new EdgeTTS({ voice, lang, outputFormat:"audio-24khz-96kbitrate-mono-mp3", timeout:45000 });
     const narrationPath = path.join(workDir, "narration.mp3");
-    await tts.ttsPromise(voiceover, narrationPath);
+    let ttsError;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const tts = new EdgeTTS({ voice, lang, outputFormat:"audio-24khz-96kbitrate-mono-mp3", timeout:60000 });
+        await tts.ttsPromise(voiceover, narrationPath);
+        ttsError = null;
+        break;
+      } catch (error) {
+        ttsError = error;
+        const message = String(error.message || error);
+        if (!/429|rate.?limit|too many requests|unexpected server response/i.test(message) || attempt === 2) break;
+        await new Promise(resolve => setTimeout(resolve, 1800 * (attempt + 1)));
+      }
+    }
+    if (ttsError) throw new Error(/429|rate.?limit|too many requests|unexpected server response/i.test(String(ttsError.message || ttsError))
+      ? "The free narration service is rate-limited right now. Wait a few minutes before producing another video."
+      : "Free narration could not be created: " + String(ttsError.message || ttsError).slice(0,180));
 
     // Search in parallel so a slow Commons query cannot hold the whole browser request open.
     const clean = value => String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
@@ -487,32 +502,44 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       return [...new Set(words)].slice(0, 4).join(" ") || query;
     });
     const searchTerms = [...new Set([query, ...sceneQueries, title].filter(Boolean))].slice(0, 8);
-    const searchResults = await Promise.all(searchTerms.map(async term => {
+    const foundPages = new Map();
+    let searchWorked = false;
+    // Query Commons gently and sequentially; eight parallel searches were triggering rate limits.
+    const broadTerms = [...new Set([...searchTerms.slice(0,5), ...keywords.slice(0,2), "nature landscape city technology people"])].slice(0,7);
+    for (const term of broadTerms) {
       const searchUrl = new URL("https://commons.wikimedia.org/w/api.php");
       searchUrl.search = new URLSearchParams({
         action:"query", generator:"search", gsrsearch:term,
         gsrnamespace:"6", gsrlimit:"30", prop:"imageinfo",
         iiprop:"url|mime|extmetadata", format:"json"
       }).toString();
-      try {
-        const response = await fetch(searchUrl, {
-          headers: { "User-Agent":"IGRIS-AI-Manager/1.0 (free creator video tool)" },
-          signal: AbortSignal.timeout(12000)
-        });
-        if (!response.ok) return { ok:false, pages:[] };
-        const data = await response.json();
-        return { ok:true, pages:Object.values(data.query?.pages || {}) };
-      } catch (error) {
-        console.warn("Commons search attempt failed:", term, error.name || error.message);
-        return { ok:false, pages:[] };
+      let response;
+      for (let attempt=0; attempt<3; attempt++) {
+        try {
+          response = await fetch(searchUrl, {
+            headers: { "User-Agent":"IGRIS-AI-Manager/1.0 (free creator video tool; contact: support@igris.app)" },
+            signal: AbortSignal.timeout(15000)
+          });
+          if (response.status === 429 || response.status >= 500) {
+            if (attempt < 2) { await new Promise(resolve => setTimeout(resolve, 1200 * (attempt+1))); continue; }
+          }
+          break;
+        } catch (error) {
+          if (attempt === 2) console.warn("Commons search failed:", term, error.name || error.message);
+          else await new Promise(resolve => setTimeout(resolve, 900 * (attempt+1)));
+        }
       }
-    }));
-    const searchWorked = searchResults.some(result => result.ok);
-    const foundPages = new Map();
-    for (const result of searchResults) for (const page of result.pages) {
-      if (page.pageid) foundPages.set(page.pageid, page);
+      if (response && response.ok) {
+        searchWorked = true;
+        try {
+          const data = await response.json();
+          for (const page of Object.values(data.query?.pages || {})) if (page.pageid) foundPages.set(page.pageid,page);
+        } catch (error) { console.warn("Commons returned invalid search data:",error.message); }
+      }
+      if (foundPages.size >= 12) break;
+      await new Promise(resolve => setTimeout(resolve, 350));
     }
-    if (!searchWorked) throw new Error("Wikimedia Commons is temporarily unavailable. Please try video creation again shortly.");
+    if (!searchWorked) throw new Error("Wikimedia Commons is temporarily rate-limited or unavailable. Please wait a few minutes and try again.");
     const candidates = [...foundPages.values()].map(page => {
       const info = page.imageinfo?.[0] || {};
       const meta = info.extmetadata || {};
@@ -529,8 +556,18 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const credits = [];
     for (let i = 0; i < selected.length; i++) {
       const item = selected[i];
-      const response = await fetch(item.url, { headers: { "User-Agent":"IGRIS-AI-Manager/1.0" }, signal: AbortSignal.timeout(45000) });
-      if (!response.ok) continue;
+      let response;
+      for (let attempt=0; attempt<3; attempt++) {
+        try {
+          response = await fetch(item.url, { headers: { "User-Agent":"IGRIS-AI-Manager/1.0 (free creator video tool)" }, signal: AbortSignal.timeout(45000) });
+          if (response.status === 429 && attempt < 2) { await new Promise(resolve => setTimeout(resolve, 1500 * (attempt+1))); continue; }
+          break;
+        } catch (error) {
+          if (attempt === 2) console.warn("Commons video download failed:",error.message);
+          else await new Promise(resolve => setTimeout(resolve, 1000 * (attempt+1)));
+        }
+      }
+      if (!response || !response.ok) continue;
       const declared = Number(response.headers.get("content-length") || 0);
       if (declared > 40 * 1024 * 1024) continue;
       const bytes = Buffer.from(await response.arrayBuffer());
