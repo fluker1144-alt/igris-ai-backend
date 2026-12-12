@@ -173,34 +173,18 @@ app.get("/api/storage-check", requireOwnerSession, async (req, res) => {
 });
 
 
-const IGRIS_PROJECT_BUCKET = "igris-private";
-const IGRIS_PROJECT_OBJECT = "projects/owner-projects.json";
-
-async function ensureProjectsBucket() {
-  const bucketUrl = `${supabaseUrl}/storage/v1/bucket/${IGRIS_PROJECT_BUCKET}`;
-  const check = await fetch(bucketUrl, { headers: supabaseHeaders(), signal: AbortSignal.timeout(10000) });
-  if (check.ok) return;
-  if (check.status !== 404) throw new Error(`Supabase project bucket check failed: ${check.status}`);
-  const created = await fetch(`${supabaseUrl}/storage/v1/bucket`, {
-    method: "POST",
-    headers: supabaseHeaders(),
-    body: JSON.stringify({ id: IGRIS_PROJECT_BUCKET, name: IGRIS_PROJECT_BUCKET, public: false, file_size_limit: 4194304, allowed_mime_types: ["application/json"] }),
-    signal: AbortSignal.timeout(10000)
-  });
-  if (!created.ok && created.status !== 409) throw new Error(`Supabase project bucket creation failed: ${created.status}`);
-}
+const projectsTableUrl = `${supabaseUrl}/rest/v1/igris_projects`;
 
 app.get("/api/projects", requireOwnerSession, async (req, res) => {
   try {
-    await ensureProjectsBucket();
-    const response = await fetch(`${supabaseUrl}/storage/v1/object/${IGRIS_PROJECT_BUCKET}/${IGRIS_PROJECT_OBJECT}`, {
+    const response = await fetch(`${projectsTableUrl}?id=eq.owner&select=projects,updated_at`, {
       headers: supabaseHeaders(),
       signal: AbortSignal.timeout(15000)
     });
-    if (response.status === 404) return res.json({ success: true, projects: [], updatedAt: null });
-    if (!response.ok) throw new Error(`Supabase project download failed: ${response.status}`);
-    const saved = await response.json();
-    res.json({ success: true, projects: Array.isArray(saved.projects) ? saved.projects : [], updatedAt: saved.updatedAt || null });
+    if (!response.ok) throw new Error(`Supabase project list failed: ${response.status}`);
+    const rows = await response.json();
+    const saved = rows[0] || {};
+    res.json({ success: true, projects: Array.isArray(saved.projects) ? saved.projects : [], updatedAt: saved.updated_at || null });
   } catch (err) {
     console.error("IGRIS project load failed:", err.message);
     res.status(503).json({ success: false, error: "Secure project sync is unavailable. Your local projects remain on this device." });
@@ -211,70 +195,22 @@ app.put("/api/projects", requireOwnerSession, async (req, res) => {
   try {
     const projects = req.body?.projects;
     if (!Array.isArray(projects) || projects.length > 100) return res.status(400).json({ success: false, error: "Send a project list containing at most 100 items." });
-    const payload = JSON.stringify({ projects, updatedAt: new Date().toISOString() });
+    const updatedAt = new Date().toISOString();
+    const payload = JSON.stringify({ id: "owner", projects, updated_at: updatedAt });
     if (Buffer.byteLength(payload, "utf8") > 4 * 1024 * 1024) return res.status(413).json({ success: false, error: "Project backup exceeds the 4 MB limit. Export older projects first." });
-    await ensureProjectsBucket();
-    const response = await fetch(`${supabaseUrl}/storage/v1/object/${IGRIS_PROJECT_BUCKET}/${IGRIS_PROJECT_OBJECT}`, {
+    const response = await fetch(`${projectsTableUrl}?on_conflict=id`, {
       method: "POST",
-      headers: supabaseHeaders({ "x-upsert": "true", "Content-Type": "application/json" }),
+      headers: supabaseHeaders({ Prefer: "resolution=merge-duplicates,return=minimal" }),
       body: payload,
       signal: AbortSignal.timeout(20000)
     });
-    if (!response.ok) throw new Error(`Supabase project upload failed: ${response.status}`);
-    res.json({ success: true, count: projects.length, updatedAt: JSON.parse(payload).updatedAt });
+    if (!response.ok) throw new Error(`Supabase project save failed: ${response.status}`);
+    res.json({ success: true, count: projects.length, updatedAt });
   } catch (err) {
     console.error("IGRIS project save failed:", err.message);
     res.status(503).json({ success: false, error: "Secure project sync failed. Your local projects remain on this device." });
   }
 });
-
-app.get("/api/channel", requireOwnerSession, async (req, res) => {
-  if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected" });
-  try {
-    oauth2Client.setCredentials(youtubeTokens);
-    const youtube = google.youtube({ version: "v3", auth: oauth2Client });
-    const response = await youtube.channels.list({ part: ["snippet", "statistics", "contentDetails"], mine: true });
-    const channel = response.data.items?.[0];
-    if (!channel) return res.status(404).json({ success: false, error: "No YouTube channel was found for this Google account" });
-    res.json({ success: true, channel: {
-      id: channel.id, title: channel.snippet?.title || "", description: channel.snippet?.description || "", customUrl: channel.snippet?.customUrl || "", thumbnail: channel.snippet?.thumbnails?.default?.url || "", subscribers: channel.statistics?.subscriberCount || "0", views: channel.statistics?.viewCount || "0", videoCount: channel.statistics?.videoCount || "0", uploadsPlaylistId: channel.contentDetails?.relatedPlaylists?.uploads || ""
-    }});
-  } catch (err) {
-    console.error("YouTube channel request failed:", err.message);
-    res.status(502).json({ success: false, error: "Could not retrieve YouTube channel information. Check API access and Render logs." });
-  }
-});
-
-app.get("/api/trends", requireOwnerSession, async (req, res) => {
-  if (!youtubeTokens) return res.status(401).json({ success: false, error: "Connect YouTube first." });
-  try {
-    oauth2Client.setCredentials(youtubeTokens);
-    const youtube = google.youtube({ version: "v3", auth: oauth2Client });
-    const response = await youtube.videos.list({ part: ["snippet", "statistics"], chart: "mostPopular", regionCode: "IN", maxResults: 15 });
-    const trends = (response.data.items || []).map(item => ({ title: item.snippet?.title || "", channel: item.snippet?.channelTitle || "", categoryId: item.snippet?.categoryId || "", views: Number(item.statistics?.viewCount || 0) })).filter(item => item.title);
-    res.json({ success: true, region: "IN", source: "YouTube mostPopular", checkedAt: new Date().toISOString(), trends });
-  } catch (err) {
-    console.error("YouTube trend request failed:", err.message);
-    res.status(502).json({ success: false, error: "YouTube trend data is temporarily unavailable. Try again later." });
-  }
-});
-app.get("/api/analytics", requireOwnerSession, async (req, res) => {
-  if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected" });
-  try {
-    oauth2Client.setCredentials(youtubeTokens);
-    const analytics = google.youtubeAnalytics({ version: "v2", auth: oauth2Client });
-    const end = new Date(Date.now() - 86400000);
-    const start = new Date(Date.now() - 28 * 86400000);
-    const formatDate = date => date.toISOString().slice(0, 10);
-    const response = await analytics.reports.query({ ids: "channel==MINE", startDate: formatDate(start), endDate: formatDate(end), metrics: "views,estimatedMinutesWatched,averageViewDuration,subscribersGained,subscribersLost", dimensions: "day", sort: "day" });
-    res.json({ success: true, period: { startDate: formatDate(start), endDate: formatDate(end) }, columnHeaders: response.data.columnHeaders || [], rows: response.data.rows || [] });
-  } catch (err) {
-    console.error("YouTube analytics request failed:", err.message);
-    res.status(502).json({ success: false, error: "Could not retrieve YouTube analytics. Confirm YouTube Analytics API is enabled in Google Cloud and try again." });
-  }
-});
-
-
 
 app.post("/api/ai/generate", requireOwnerSession, async (req, res) => {
   try {
@@ -291,57 +227,54 @@ app.post("/api/ai/generate", requireOwnerSession, async (req, res) => {
       script: "Write a production-ready screenplay with scene headings, visual action, dialogue, sound cues, and a powerful opening and ending. Include narration only where useful.",
       metadata: "Create 5 clickable but honest YouTube titles, a compelling description, relevant search keywords, hashtags, and a pinned comment. Avoid misleading claims.",
       scenes: "Create a scene-by-scene visual production plan. For each scene include duration, location, camera framing, action, dialogue or voiceover, sound design, and a detailed text-to-video prompt.",
-      complete: "Create a COMPLETE READY-TO-PRODUCE YouTube package in one response. Use exact headings: 1 TREND ANGLE; 2 ORIGINAL TITLE; 3 STORY LOGLINE; 4 FULL SCREENPLAY with scene headings, visual action, dialogue, voiceover and sound cues; 5 SCENE-BY-SCENE VIDEO PROMPTS with continuity, aspect ratio, duration and camera movement; 6 COMPLETE VOICEOVER SCRIPT; 7 FIVE YOUTUBE TITLE OPTIONS; 8 DESCRIPTION (write a complete ready-to-paste YouTube description with hook, synopsis, credits/AI disclosure where appropriate, chapters with timestamps only when justified, call to action and hashtags); 9 COMMA-SEPARATED TAGS (15-20 relevant tags, no #); 10 HASHTAGS (3-5); 11 THUMBNAIL PROMPT; 12 FINAL PRODUCTION CHECKLIST. Make it complete enough to produce without extra writing. Keep language consistent with requested language and adapt length to format. Never claim a video file has been rendered."
+      complete: "Create a COMPLETE READY-TO-PRODUCE YouTube package. Use exact headings: 1 TREND ANGLE; 2 ORIGINAL TITLE; 3 STORY LOGLINE; 4 FULL SCREENPLAY with at least 6 numbered scenes, visual action and dialogue; 5 SCENE-BY-SCENE VIDEO PROMPTS for each scene with continuity, aspect ratio, duration and camera movement; 6 COMPLETE VOICEOVER SCRIPT (at least 350 words for a long film, 100 words for a Short); 7 FIVE YOUTUBE TITLE OPTIONS; 8 DESCRIPTION; 9 COMMA-SEPARATED TAGS (15-20); 10 HASHTAGS (3-5); 11 THUMBNAIL PROMPT; 12 FINAL PRODUCTION CHECKLIST. Make it complete enough to produce without extra writing. Keep language consistent with requested language and format. Never claim a video file has been rendered."
     };
     if (!tasks[kind]) return res.status(400).json({ success: false, error: "Unsupported generation type." });
     const prompt = [
       "You are IGRIS, a professional original-film and YouTube production assistant.",
       "Create original material only. Do not imitate living artists or existing copyrighted franchises.",
-      "Channel strategy: cover a broad mix of original movies, Shorts, episodic series, business and entrepreneurship, money and career education, technology, science, facts, history, travel, culture, entertainment explainers, and timely trend-led topics. Choose the best content category and format from the supplied India trend signals and channel settings. Keep factual topics accurate, distinguish facts from opinion, and do not invent current events or financial claims.",
-      "For entertainment: original cinematic stories in Hindi and English across mafia/gangster, action, science fiction, horror, mystery, fantasy, superhero, and adventure. Sheru Bhai is an original character: a white, muscular, lion-faced trillionaire mafia boss. Use him only when relevant to the idea.",
-      "Sheru Bhai is an original character: a white, muscular, lion-faced trillionaire mafia boss. Use him only when relevant to the idea.",
+      "Channel strategy: cover original movies, Shorts, episodic series, business and entrepreneurship, money and career education, technology, science, facts, history, travel, culture, entertainment explainers, and timely trend-led topics. Choose an original angle, verify factual claims, and do not invent current events.",
+      "Sheru Bhai is an original character: a white, muscular, lion-faced trillionaire mafia boss. Use only when relevant.",
       "Language: " + language + ". Format: " + format + ". Genre: " + genre + ".",
       "Task: " + tasks[kind],
-      "Current India YouTube trend signals (use only for broad themes, do not copy titles, scripts, characters, or thumbnails; choose an original angle and explain why it fits): " + String(req.body.trendContext || "No trend feed supplied; use broad durable audience interests.").slice(0, 4000),
+      "Current India YouTube trend signals (inspiration only; do not copy): " + String(req.body.trendContext || "No trend feed supplied; use durable audience interests.").slice(0, 2500),
       "Story idea: " + idea,
-      "Make the result practical for a small creator and clearly label any assumptions."
+      "Make the result practical for a small creator and clearly label assumptions."
     ].join("\n\n");
-    const endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=" + encodeURIComponent(apiKey);
-    const requestBody = JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.85, maxOutputTokens: 7000 } });
-    let response = null;
-    let data = null;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    const preferred = String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
+    const models = [...new Set([preferred, "gemini-3.8-flash"])];
+    const failures = [];
+    for (const model of models) {
+      const endpoint = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(apiKey);
       try {
-        response = await fetch(endpoint, {
+        const response = await fetch(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: requestBody,
-          signal: AbortSignal.timeout(25000)
+          body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.75, maxOutputTokens: kind === "complete" ? 6000 : 3500 } }),
+          signal: AbortSignal.timeout(42000)
         });
-        data = await response.json();
-        if (response.ok) break;
-        const retryable = [429, 500, 502, 503, 504].includes(response.status);
-        if (!retryable || attempt === 3) break;
-        console.warn("Gemini temporarily unavailable; retrying attempt", attempt + 1, "after status", response.status);
-      } catch (requestError) {
-        if (attempt === 3) {
-          console.error("Gemini request timed out or failed:", requestError.name || "request error");
-          return res.status(504).json({ success: false, error: "AI generation timed out after retries. Please try again; the free AI provider may be busy." });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          failures.push(model + ": HTTP " + response.status);
+          console.warn("Gemini model failed; trying fallback:", model, response.status);
+          continue;
         }
-        console.warn("Gemini request interrupted; retrying attempt", attempt + 1);
+        const generated = (data.candidates?.[0]?.content?.parts || []).map(part => part.text || "").join("\n").trim();
+        if (!generated) {
+          failures.push(model + ": empty response");
+          continue;
+        }
+        return res.json({ success: true, kind, text: generated, model });
+      } catch (requestError) {
+        failures.push(model + ": " + (requestError.name || "request failed"));
+        console.warn("Gemini model timed out or failed; trying fallback:", model, requestError.name || "error");
       }
-      await new Promise(resolve => setTimeout(resolve, attempt * 1500));
     }
-    if (!response || !response.ok) {
-      console.error("Gemini generation failed after retries:", response?.status || "no response", JSON.stringify(data || {}).slice(0, 800));
-      return res.status(502).json({ success: false, error: "The free AI provider is temporarily busy or unavailable after 3 attempts. Please try again shortly." });
-    }
-    const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("\n").trim();
-    if (!text) return res.status(502).json({ success: false, error: "AI returned an empty response. Try again." });
-    res.json({ success: true, kind, text, model: "gemini-3.8-flash" });
+    console.error("All Gemini models failed:", failures.join("; "));
+    return res.status(503).json({ success: false, error: "The free AI service is currently unavailable. IGRIS tried its fast model and backup model, but neither completed. Please retry later; no incomplete video was created." });
   } catch (err) {
     console.error("IGRIS AI generation error:", err.message);
-    res.status(502).json({ success: false, error: "AI generation failed or timed out. Try again." });
+    res.status(502).json({ success: false, error: "AI generation failed. Please try again." });
   }
 });
 
