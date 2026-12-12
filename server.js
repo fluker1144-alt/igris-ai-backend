@@ -549,9 +549,9 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       /CC0|Public domain|CC BY(?:-| )|CC-BY/i.test(item.license) &&
       !/NC|NonCommercial|ND|NoDerivatives/i.test(item.license));
 
-    if (!candidates.length) throw new Error("Wikimedia search returned no reusable video files for this topic. Try again later or choose a broader visual theme.");
-    // Build a varied montage: select different licensed source videos rather than stretching one tiny clip over the whole narration.
-    const selected = candidates.slice(0, 6);
+    // If Commons has no reusable video, use original animated IGRIS scene cards.
+    const useVisualFallback = !candidates.length;
+    const selected = useVisualFallback ? [] : candidates.slice(0, 6);
     const normalized = [];
     const credits = [];
     for (let i = 0; i < selected.length; i++) {
@@ -584,7 +584,21 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
         console.error("Skipping unsupported Commons clip:", error.message);
       }
     }
-    if (!normalized.length) throw new Error("The selected free video clips could not be converted on this server. Try another topic.");
+    if (!normalized.length) {
+      // CPU-only motion-graphic fallback. These are not generative AI footage.
+      const fallbackScenes = sceneTexts.length ? sceneTexts : productionScenes(content);
+      for (let i = 0; i < fallbackScenes.length; i++) {
+        const imagePath = path.join(workDir, "visual-scene-" + i + ".png");
+        const clipPath = path.join(workDir, "visual-clip-" + i + ".mp4");
+        const sceneText = String(fallbackScenes[i] || "").replace(/\\s+/g, " ").slice(0, 420);
+        const svg = cardSvg(title, sceneText, i + 1, fallbackScenes.length);
+        await sharp(Buffer.from(svg)).resize(width, height, { fit: "cover" }).png().toFile(imagePath);
+        const filter = "scale=" + width + ":" + height + ",zoompan=z='min(zoom+0.0007,1.08)':d=160:s=" + width + "x" + height + ":fps=20,setsar=1";
+        await runFile(ffmpegPath, ["-y","-loop","1","-i",imagePath,"-t","8","-vf",filter,"-an","-c:v","libx264","-preset","ultrafast","-crf","30","-pix_fmt","yuv420p",clipPath], { timeout:90000, maxBuffer:2*1024*1024 });
+        normalized.push(clipPath);
+      }
+      console.warn("IGRIS used animated scene-card fallback because no reusable Commons video was available.");
+    }
     const listPath = path.join(workDir, "clips.txt");
     await fs.promises.writeFile(listPath, normalized.map(file => "file '" + file.replace(/'/g, "'\\''") + "'").join("\n"));
     const joinedPath = path.join(workDir, "joined.mp4");
@@ -602,7 +616,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       .set("Content-Length",String(video.length))
       .set("Content-Disposition",'attachment; filename="igris-free-stock-film.mp4"')
       .set("X-IGRIS-Stock-Credits",Buffer.from(JSON.stringify(credits)).toString("base64"))
-      .set("X-IGRIS-Production-Type","free-stock-footage-with-ai-narration")
+      .set("X-IGRIS-Production-Type",useVisualFallback || !credits.length ? "original-motion-graphics-with-ai-narration" : "free-stock-footage-with-ai-narration")
       .send(video);
   } catch (err) {
     console.error("IGRIS free production failed:", err.name || "error", err.message);
