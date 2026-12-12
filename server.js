@@ -121,6 +121,38 @@ async function saveTokens(tokens) {
 app.get("/", (req, res) => res.json({ name: "IGRIS AI Manager", status: "Backend running", version: "2.0.0" }));
 app.get("/api/health", (req, res) => res.json({ success: true, youtube: youtubeTokens ? "Connected" : "Not connected", storage: storageReady ? "Verified" : "Not verified", ai: process.env.GEMINI_API_KEY ? "Configured" : "Not configured", videoUpload: Boolean(youtubeTokens), analytics: Boolean(youtubeTokens), publishing: "Approval required", cinematicEngine: process.env.IGRIS_MEDIA_ENGINE_URL ? "Configured" : "Not configured", publicAutoPublish: false }));
 
+let hfCheckLastAt = 0;
+app.get("/api/huggingface/check", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const token = String(process.env.HF_TOKEN || "").trim();
+  if (!token) return res.status(200).json({ success: true, configured: false, authenticated: false, message: "HF_TOKEN is not configured in Render." });
+  if (Date.now() - hfCheckLastAt < 30000) return res.status(429).json({ success: false, message: "Please wait 30 seconds before checking again." });
+  hfCheckLastAt = Date.now();
+  try {
+    const response = await fetch("https://huggingface.co/api/whoami-v2", {
+      headers: { Authorization: "Bearer " + token, Accept: "application/json" },
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!response.ok) {
+      return res.status(200).json({
+        success: true, configured: true, authenticated: false,
+        status: response.status,
+        message: response.status === 401 || response.status === 403
+          ? "Hugging Face rejected this token. Check that it is active and correctly saved in Render."
+          : "Hugging Face identity check could not be completed. Try again later."
+      });
+    }
+    const identity = await response.json();
+    return res.json({
+      success: true, configured: true, authenticated: Boolean(identity && identity.name),
+      message: identity && identity.name ? "Hugging Face token is valid. This check does not test video-generation access." : "Hugging Face did not return a valid account identity."
+    });
+  } catch (err) {
+    console.error("Hugging Face authentication check failed:", err.name || "request error");
+    return res.status(200).json({ success: true, configured: true, authenticated: false, message: "Could not reach Hugging Face. Check again later." });
+  }
+});
+
 app.get("/api/auth/session", requireOwnerSession, (req, res) => {
   res.set("Cache-Control", "no-store").json({ success: true, email: req.ownerEmail, expiresAt: ownerSessions.get(req.ownerSessionToken).expiresAt });
 });
