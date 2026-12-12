@@ -4,7 +4,8 @@
   "description": "IGRIS YouTube AI Manager",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "prestart": "node --check server.js"
   },
   "engines": {
     "node": "20.x"
