@@ -636,7 +636,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     // Second free source: Internet Archive moving-image collection.
     // Only use records whose metadata explicitly declares a reusable CC or public-domain license.
     if (!normalized.length) {
-      const archiveTerms = [...new Set([...keywords.slice(0,2), "nature", "city", "technology"])].slice(0,4);
+      const archiveTerms = [...new Set([...keywords.slice(0,2), "nature", "wildlife", "city", "technology", "space"])].slice(0,6);
       for (const term of archiveTerms) {
         try {
           const words = term.toLowerCase().match(/[a-z0-9]{3,}/g) || [];
