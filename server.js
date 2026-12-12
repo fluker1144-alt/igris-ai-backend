@@ -243,7 +243,7 @@ app.post("/api/ai/generate", requireOwnerKey, async (req, res) => {
       script: "Write a production-ready screenplay with scene headings, visual action, dialogue, sound cues, and a powerful opening and ending. Include narration only where useful.",
       metadata: "Create 5 clickable but honest YouTube titles, a compelling description, relevant search keywords, hashtags, and a pinned comment. Avoid misleading claims.",
       scenes: "Create a scene-by-scene visual production plan. For each scene include duration, location, camera framing, action, dialogue or voiceover, sound design, and a detailed text-to-video prompt.",
-      complete: "Create a COMPLETE READY-TO-PRODUCE YouTube package in one response. Use exact headings: 1 TREND ANGLE; 2 ORIGINAL TITLE; 3 STORY LOGLINE; 4 FULL SCREENPLAY with scene headings, visual action, dialogue, voiceover and sound cues; 5 SCENE-BY-SCENE VIDEO PROMPTS with continuity, aspect ratio, duration and camera movement; 6 COMPLETE VOICEOVER SCRIPT; 7 FIVE YOUTUBE TITLE OPTIONS; 8 DESCRIPTION; 9 COMMA-SEPARATED TAGS; 10 HASHTAGS; 11 THUMBNAIL PROMPT; 12 FINAL PRODUCTION CHECKLIST. Make it complete enough to produce without extra writing. Keep language consistent with requested language and adapt length to format. Never claim a video file has been rendered."
+      complete: "Create a COMPLETE READY-TO-PRODUCE YouTube package in one response. Use exact headings: 1 TREND ANGLE; 2 ORIGINAL TITLE; 3 STORY LOGLINE; 4 FULL SCREENPLAY with scene headings, visual action, dialogue, voiceover and sound cues; 5 SCENE-BY-SCENE VIDEO PROMPTS with continuity, aspect ratio, duration and camera movement; 6 COMPLETE VOICEOVER SCRIPT; 7 FIVE YOUTUBE TITLE OPTIONS; 8 DESCRIPTION (write a complete ready-to-paste YouTube description with hook, synopsis, credits/AI disclosure where appropriate, chapters with timestamps only when justified, call to action and hashtags); 9 COMMA-SEPARATED TAGS (15-20 relevant tags, no #); 10 HASHTAGS (3-5); 11 THUMBNAIL PROMPT; 12 FINAL PRODUCTION CHECKLIST. Make it complete enough to produce without extra writing. Keep language consistent with requested language and adapt length to format. Never claim a video file has been rendered."
     };
     if (!tasks[kind]) return res.status(400).json({ success: false, error: "Unsupported generation type." });
     const prompt = [
@@ -368,7 +368,7 @@ app.post("/api/videos/upload", requireOwnerKey, videoUpload.fields([{ name: "vid
     const result = await youtube.videos.insert({
       part: ["snippet", "status"],
       requestBody: {
-        snippet: { title, description, categoryId: "24" },
+        snippet: { title, description, tags: String(req.body.tags || "").split(",").map(tag => tag.trim()).filter(Boolean).slice(0, 30), categoryId: "24" },
         status: { privacyStatus, selfDeclaredMadeForKids: false }
       },
       media: { mimeType: videoFile.mimetype, body: fs.createReadStream(videoFile.path) }
