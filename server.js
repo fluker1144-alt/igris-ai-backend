@@ -331,7 +331,7 @@ app.post("/api/ai/generate", requireOwnerSession, async (req, res) => {
       script: "Write a production-ready screenplay with scene headings, visual action, dialogue, sound cues, and a powerful opening and ending. Include narration only where useful.",
       metadata: "Create 5 clickable but honest YouTube titles, a compelling description, relevant search keywords, hashtags, and a pinned comment. Avoid misleading claims.",
       scenes: "Create a scene-by-scene visual production plan. For each scene include duration, location, camera framing, action, dialogue or voiceover, sound design, and a detailed text-to-video prompt.",
-      complete: "Create a COMPLETE READY-TO-PRODUCE YouTube package. Use exact headings: 1 TREND ANGLE; 2 ORIGINAL TITLE; 3 STORY LOGLINE; 4 FULL SCREENPLAY with at least 6 numbered scenes, visual action and dialogue; 5 SCENE-BY-SCENE VIDEO PROMPTS for each scene with continuity, aspect ratio, duration and camera movement; 6 COMPLETE VOICEOVER SCRIPT (at least 350 words for a long film, 100 words for a Short); 7 FIVE YOUTUBE TITLE OPTIONS; 8 DESCRIPTION; 9 COMMA-SEPARATED TAGS (15-20); 10 HASHTAGS (3-5); 11 THUMBNAIL PROMPT; 12 FINAL PRODUCTION CHECKLIST. Make it complete enough to produce without extra writing. Keep language consistent with requested language and format. Never claim a video file has been rendered."
+      complete: "Create a COMPLETE READY-TO-PRODUCE YouTube SHORT package only. Use exact headings: 1 TREND ANGLE; 2 ORIGINAL TITLE; 3 STORY LOGLINE; 4 FULL SCREENPLAY with 4-6 short numbered scenes, visual action and brief dialogue; 5 SCENE-BY-SCENE VIDEO PROMPTS for each scene with continuity, vertical 9:16 aspect ratio, 5-8 second duration and camera movement; 6 COMPLETE VOICEOVER SCRIPT of 70-90 spoken words maximum, designed for 40-50 seconds; 7 FIVE YOUTUBE TITLE OPTIONS; 8 DESCRIPTION; 9 COMMA-SEPARATED TAGS (15-20); 10 HASHTAGS (3-5); 11 THUMBNAIL PROMPT; 12 FINAL PRODUCTION CHECKLIST. Never write a long-film script. Keep language consistent with requested language. Never claim a video file has been rendered."
     };
     if (!tasks[kind]) return res.status(400).json({ success: false, error: "Unsupported generation type." });
     const prompt = [
@@ -340,6 +340,7 @@ app.post("/api/ai/generate", requireOwnerSession, async (req, res) => {
       "Channel strategy: cover original movies, Shorts, episodic series, business and entrepreneurship, money and career education, technology, science, facts, history, travel, culture, entertainment explainers, and timely trend-led topics. Choose an original angle, verify factual claims, and do not invent current events.",
       "Sheru Bhai is an original character: a white, muscular, lion-faced trillionaire mafia boss. Use only when relevant.",
       "Language: " + language + ". Format: " + format + ". Genre: " + genre + ".",
+      "IGRIS is Shorts-only: the finished MP4 MUST be portrait 9:16 and 60 seconds or shorter. Keep the spoken voiceover to 70-90 words maximum (about 40-50 seconds). Use only a compact Short script; never create long-form narration.",
       "Task: " + tasks[kind],
       "Current India YouTube trend signals (inspiration only; do not copy): " + String(req.body.trendContext || "No trend feed supplied; use durable audience interests.").slice(0, 2500),
       "Story idea: " + idea,
@@ -442,6 +443,15 @@ async function getMediaDuration(filePath) {
   return Number(match[1])*3600 + Number(match[2])*60 + Number(match[3]);
 }
 
+function trimShortVoiceover(text, maxWords = 90) {
+  const words = String(text || "").replace(/\\s+/g, " ").trim().split(" ").filter(Boolean);
+  if (words.length <= maxWords) return words.join(" ");
+  const clipped = words.slice(0, maxWords).join(" ");
+  const lastSentence = Math.max(clipped.lastIndexOf("."), clipped.lastIndexOf("!"), clipped.lastIndexOf("?"), clipped.lastIndexOf("।"));
+  if (lastSentence >= clipped.length * 0.55) return clipped.slice(0, lastSentence + 1).trim();
+  return clipped.replace(/[,:;—-]+$/, "").trim() + ".";
+}
+
 function productionScenes(content) {
   const raw = String(content || "").split(/(?=\b(?:SCENE\s+\d+|INT\.|EXT\.|SCENE\s*[-:]))/i).map(x => x.trim()).filter(Boolean);
   const selected = raw.filter(x => x.length > 80).slice(0, 6);
@@ -474,7 +484,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const content = String(req.body.content || "").slice(0, 30000);
     const language = String(req.body.language || "Hindi and English");
     const match = content.match(/(?:COMPLETE VOICEOVER SCRIPT|VOICEOVER SCRIPT)\s*:?\s*([\s\S]*?)(?=\n\s*(?:7\.?\s*)?(?:FIVE YOUTUBE TITLE OPTIONS|YOUTUBE TITLE)|$)/i);
-    const voiceover = String(req.body.voiceover || (match ? match[1] : "")).trim().slice(0, 4000);
+    const voiceover = trimShortVoiceover(String(req.body.voiceover || (match ? match[1] : "")).trim(), 90);
     const query = String(req.body.query || title).replace(/[^\p{L}\p{N}\s-]/gu, " ").trim().slice(0, 100);
     if (voiceover.length < 40) return res.status(422).json({ success:false, error:"A complete voiceover script is required (at least 40 characters)." });
     if (!query) return res.status(400).json({ success:false, error:"A stock-footage search topic is required." });
@@ -861,7 +871,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const subtitlesPath = path.join(workDir, "narration.srt");
     await fs.promises.writeFile(subtitlesPath, buildNarrationSrt(voiceover, narrationDuration), "utf8");
     // Repeat the varied scene montage as a sequence for long narration, not one source clip.
-    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-i",subtitlesPath,"-map","0:v:0","-map","1:a:0","-map","2:0","-shortest","-c:v","copy","-c:a","aac","-b:a","96k","-c:s","mov_text","-metadata:s:s:0","title=Narration captions","-movflags","+faststart",outputPath], { timeout:180000, maxBuffer:2*1024*1024 });
+    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-i",subtitlesPath,"-map","0:v:0","-map","1:a:0","-map","2:0","-vf","scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,fps=20,setsar=1,setdar=9/16","-t","60","-c:v","libx264","-preset","ultrafast","-crf","28","-pix_fmt","yuv420p","-c:a","aac","-b:a","96k","-c:s","mov_text","-metadata:s:s:0","title=Narration captions","-metadata:s:v:0","rotate=0","-movflags","+faststart",outputPath], { timeout:240000, maxBuffer:2*1024*1024 });
     const video = await fs.promises.readFile(outputPath);
     if (!video.length || video.length > 512 * 1024 * 1024) throw new Error("The finished video is empty or exceeds the 512 MB upload limit.");
     res.set("Content-Type","video/mp4")
@@ -893,7 +903,7 @@ app.post("/api/production/render", requireOwnerSession, async (req, res) => {
     const content = String(req.body.content || "").slice(0, 30000);
     if (content.length < 100) return res.status(400).json({ success:false, error:"Generate and save a complete production package first." });
     const voiceMatch = content.match(/(?:COMPLETE VOICEOVER SCRIPT|VOICEOVER SCRIPT)\s*:?\s*([\s\S]*?)(?=\n\s*(?:7\.?\s*)?(?:FIVE YOUTUBE TITLE OPTIONS|YOUTUBE TITLE)|$)/i);
-    const voiceover = voiceMatch ? voiceMatch[1].trim().slice(0, 12000) : "";
+    const voiceover = voiceMatch ? trimShortVoiceover(voiceMatch[1].trim(), 90) : "";
     if (voiceover.length < 30) return res.status(422).json({ success:false, error:"The AI package does not contain a usable spoken voiceover script. Regenerate the complete package." });
     const payload = {
       title,
