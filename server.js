@@ -282,7 +282,7 @@ function xmlSafe(value) {
   return String(value || "").replace(/[&<>"']/g, ch => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&apos;" }[ch]));
 }
 function cardSvg(title, body, index, total) {
-  const lines = String(body || "").replace(/\\s+/g, " ").trim().slice(0, 420);
+  const lines = String(body || "").replace(/\s+/g, " ").trim().slice(0, 420);
   return `<svg width="1920" height="1080" xmlns="http://www.w3.org/2000/svg">
     <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#080808"/><stop offset="1" stop-color="#300000"/></linearGradient></defs>
     <rect width="1920" height="1080" fill="url(#g)"/><path d="M0 870 L1920 550 L1920 1080 L0 1080Z" fill="#a00000" opacity=".22"/>
@@ -298,7 +298,7 @@ function productionScenes(content) {
   const raw = String(content || "").split(/(?=\b(?:SCENE\s+\d+|INT\.|EXT\.|SCENE\s*[-:]))/i).map(x => x.trim()).filter(Boolean);
   const selected = raw.filter(x => x.length > 80).slice(0, 6);
   if (selected.length) return selected;
-  const paragraphs = String(content || "").split(/\\n\\s*\\n/).map(x => x.trim()).filter(x => x.length > 70);
+  const paragraphs = String(content || "").split(/\n\s*\n/).map(x => x.trim()).filter(x => x.length > 70);
   return (paragraphs.length ? paragraphs : ["An original cinematic opening.", "The central conflict rises.", "A decisive confrontation changes everything.", "The story reaches its climax.", "A powerful final image closes the film."]).slice(0, 6);
 }
 
