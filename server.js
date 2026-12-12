@@ -633,8 +633,65 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
         console.error("Skipping unsupported Commons clip:", error.message);
       }
     }
+    // Second free source: Internet Archive moving-image collection.
+    // Only use records whose metadata explicitly declares a reusable CC or public-domain license.
     if (!normalized.length) {
-      throw new Error("No suitable openly licensed moving video clips were found for this Short. IGRIS stopped rather than creating a poor slideshow. Try another topic later.");
+      const archiveTerms = [...new Set([...keywords.slice(0,2), "nature", "city", "technology"])].slice(0,4);
+      for (const term of archiveTerms) {
+        try {
+          const words = term.toLowerCase().match(/[a-z0-9]{3,}/g) || [];
+          const queryText = words.length
+            ? "mediatype:movies AND (" + words.map(word => "(title:" + word + " OR description:" + word + ")").join(" OR ") + ")"
+            : "mediatype:movies";
+          const searchUrl = new URL("https://archive.org/advancedsearch.php");
+          searchUrl.search = new URLSearchParams({q:queryText,"fl[]":"identifier,title",rows:"12",page:"1",output:"json"}).toString();
+          const searchResponse = await fetch(searchUrl,{headers:{"User-Agent":"IGRIS-AI-Manager/1.0"},signal:AbortSignal.timeout(20000)});
+          if (!searchResponse.ok) continue;
+          const searchData = await searchResponse.json();
+          const docs = searchData.response?.docs || [];
+          for (const doc of docs) {
+            if (normalized.length >= 6) break;
+            if (!doc.identifier) continue;
+            try {
+              const metaResponse = await fetch("https://archive.org/metadata/" + encodeURIComponent(doc.identifier),{headers:{"User-Agent":"IGRIS-AI-Manager/1.0"},signal:AbortSignal.timeout(20000)});
+              if (!metaResponse.ok) continue;
+              const record = await metaResponse.json();
+              const metadata = record.metadata || {};
+              const licenseText = String(metadata.licenseurl || metadata.license || metadata.rights || "").toLowerCase();
+              const allowedLicense = /creativecommons.org\/(licenses\/(by|by-sa)\/|publicdomain\/)|creativecommons.org\/publicdomain|public domain|cc0/.test(licenseText);
+              const forbiddenLicense = /non.?commercial|no.?derivatives|all rights reserved|copyright/.test(licenseText);
+              if (!allowedLicense || forbiddenLicense) continue;
+              const files = (record.files || []).filter(file => {
+                const name = String(file.name || "").toLowerCase();
+                const format = String(file.format || "").toLowerCase();
+                const size = Number(file.size || 0);
+                return (name.endsWith(".mp4") || name.endsWith(".mov") || format === "mpeg4")
+                  && size > 100000 && size <= 40 * 1024 * 1024 && !file.source;
+              }).sort((a,b)=>Number(a.size||0)-Number(b.size||0));
+              const mediaFile = files[0];
+              if (!mediaFile) continue;
+              const mediaUrl = "https://archive.org/download/" + encodeURIComponent(doc.identifier) + "/" + mediaFile.name.split("/").map(encodeURIComponent).join("/");
+              const mediaResponse = await fetch(mediaUrl,{headers:{"User-Agent":"IGRIS-AI-Manager/1.0"},signal:AbortSignal.timeout(45000)});
+              if (!mediaResponse.ok) continue;
+              const bytes = Buffer.from(await mediaResponse.arrayBuffer());
+              if (!bytes.length || bytes.length > 40 * 1024 * 1024) continue;
+              const inputPath = path.join(workDir,"archive-source-" + normalized.length);
+              const outputPath = path.join(workDir,"archive-clip-" + normalized.length + ".mp4");
+              await fs.promises.writeFile(inputPath,bytes);
+              try {
+                const filter = "scale=" + width + ":" + height + ":force_original_aspect_ratio=increase,crop=" + width + ":" + height + ",fps=20,setsar=1";
+                await runFile(ffmpegPath,["-y","-i",inputPath,"-t","8","-vf",filter,"-an","-c:v","libx264","-preset","ultrafast","-crf","30","-pix_fmt","yuv420p",outputPath],{timeout:60000,maxBuffer:2*1024*1024});
+                normalized.push(outputPath);
+                credits.push({title:clean(doc.title || doc.identifier),author:clean(metadata.creator || "Internet Archive contributor"),license:clean(metadata.license || metadata.licenseurl || metadata.rights),source:"https://archive.org/details/" + doc.identifier});
+              } catch (clipError) { console.warn("Skipping unsupported Internet Archive clip:",clipError.message); }
+            } catch (recordError) { console.warn("Internet Archive record skipped:",recordError.message); }
+          }
+          if (normalized.length >= 3) break;
+        } catch (archiveError) { console.warn("Internet Archive search failed:",archiveError.message); }
+      }
+    }
+    if (!normalized.length) {
+      throw new Error("No reusable moving footage was found in Wikimedia Commons or Internet Archive for this topic. Try a broader topic such as nature, city, business or technology.");
     }
     if (false) {
       // Disabled legacy still-image slideshow fallback.
