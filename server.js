@@ -785,8 +785,7 @@ app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: 
     if (!/^video\/mp4$/i.test(videoFile.mimetype)) return res.status(415).json({ success:false, error:"The selected file is not an MP4 video. Choose the rendered IGRIS video, not the thumbnail image." });
     const uploadHead = await fs.promises.readFile(videoFile.path).then(buf => buf.subarray(0, 16));
     if (uploadHead.length < 12 || uploadHead.toString("ascii", 4, 8) !== "ftyp") return res.status(415).json({ success:false, error:"The uploaded file is not a valid MP4 video. IGRIS stopped the upload; a thumbnail cannot be uploaded as a film." });
-    const mediaCheck = await runFile(ffmpegPath, ["-v","error","-i",videoFile.path,"-t","3","-map","0:v:0","-map","0:a:0","-f","null","-"], { timeout:45000, maxBuffer:1024*1024 });
-    if (mediaCheck.code !== 0) throw new Error("The MP4 failed video/audio validation. IGRIS did not upload it.");
+    await runFile(ffmpegPath, ["-v","error","-i",videoFile.path,"-t","3","-map","0:v:0","-map","0:a:0","-f","null","-"], { timeout:45000, maxBuffer:1024*1024 });
     const mediaDuration = await getMediaDuration(videoFile.path);
     if (mediaDuration < 5) return res.status(415).json({ success:false, error:"The MP4 is too short to be a finished video. IGRIS blocked the upload." });
     const title = String(req.body.title || "").trim();
