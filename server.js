@@ -448,7 +448,16 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const topicWords = (query + " " + title).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
     const stopWords = new Set(["this","that","with","from","your","about","story","film","video","original","complete","youtube","igris","must","before","after","when","where","what","will","their","they","into","over","under","against","hidden","secret"]);
     const keywords = [...new Set(topicWords.filter(word => !stopWords.has(word)))].slice(0, 3);
-    const searchTerms = [...new Set([query, keywords.join(" "), title, "nature landscape", "city skyline", "ocean waves"].filter(Boolean))].slice(0, 6);
+    const isShort = /short/i.test(String(req.body.format || ""));
+    const width = isShort ? 360 : 640;
+    const height = isShort ? 640 : 360;
+    const sceneTexts = productionScenes(content).slice(0, 6);
+    const sceneQueries = sceneTexts.map((scene, index) => {
+      const words = (scene.replace(/<[^>]*>/g, " ").toLowerCase().match(/[\\p{L}\\p{N}]{4,}/gu) || [])
+        .filter(word => !stopWords.has(word));
+      return [...new Set(words)].slice(0, 4).join(" ") || query;
+    });
+    const searchTerms = [...new Set([query, ...sceneQueries, title].filter(Boolean))].slice(0, 8);
     const searchResults = await Promise.all(searchTerms.map(async term => {
       const searchUrl = new URL("https://commons.wikimedia.org/w/api.php");
       searchUrl.search = new URLSearchParams({
@@ -484,8 +493,9 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       /CC0|Public domain|CC BY(?:-| )|CC-BY/i.test(item.license) &&
       !/NC|NonCommercial|ND|NoDerivatives/i.test(item.license));
 
-    if (!candidates.length) throw new Error("Wikimedia search returned no reusable video files for this topic. Try again later or choose a broader visual theme such as nature, city, ocean or space.");
-    const selected = candidates.slice(0, 2);
+    if (!candidates.length) throw new Error("Wikimedia search returned no reusable video files for this topic. Try again later or choose a broader visual theme.");
+    // Build a varied montage: select different licensed source videos rather than stretching one tiny clip over the whole narration.
+    const selected = candidates.slice(0, 6);
     const normalized = [];
     const credits = [];
     for (let i = 0; i < selected.length; i++) {
@@ -500,7 +510,8 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       const outputPath = path.join(workDir, "clip-" + i + ".mp4");
       await fs.promises.writeFile(inputPath, bytes);
       try {
-        await runFile(ffmpegPath, ["-y","-i",inputPath,"-t","5","-vf","scale=640:360:force_original_aspect_ratio=increase,crop=640:360,fps=20,setsar=1","-an","-c:v","libx264","-preset","ultrafast","-crf","30","-pix_fmt","yuv420p",outputPath], { timeout:60000, maxBuffer:2*1024*1024 });
+        const filter = "scale=" + width + ":" + height + ":force_original_aspect_ratio=increase,crop=" + width + ":" + height + ",fps=20,setsar=1";
+        await runFile(ffmpegPath, ["-y","-i",inputPath,"-t","8","-vf",filter,"-an","-c:v","libx264","-preset","ultrafast","-crf","30","-pix_fmt","yuv420p",outputPath], { timeout:60000, maxBuffer:2*1024*1024 });
         normalized.push(outputPath);
         credits.push({ title:item.title.replace(/^File:/,""), author:item.artist, license:item.license, source:item.url });
       } catch (error) {
@@ -509,7 +520,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     }
     if (!normalized.length) throw new Error("The selected free video clips could not be converted on this server. Try another topic.");
     const listPath = path.join(workDir, "clips.txt");
-    await fs.promises.writeFile(listPath, normalized.map(file => "file '" + file.replace(/'/g, "'\\''") + "'").join("\n"));
+    await fs.promises.writeFile(listPath, normalized.map(file => "file '" + file.replace(/'/g, "'\\''") + "'").join("\\n"));
     const joinedPath = path.join(workDir, "joined.mp4");
     await runFile(ffmpegPath, ["-y","-f","concat","-safe","0","-i",listPath,"-c","copy",joinedPath], { timeout:120000, maxBuffer:2*1024*1024 });
     const outputPath = path.join(workDir, "igris-free-film.mp4");
