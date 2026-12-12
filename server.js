@@ -1079,7 +1079,7 @@ app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: 
     await uploadHandle.read(uploadHead, 0, 16, 0);
     await uploadHandle.close();
     if (uploadHead.toString("ascii", 4, 8) !== "ftyp") return res.status(415).json({ success:false, error:"The uploaded file is not a valid MP4 video. IGRIS stopped the upload; a thumbnail cannot be uploaded as a film." });
-    const shortCheck = await verifyRenderedMp4(videoFile.path);
+    const shortCheck = await inspectRenderedMp4(videoFile.path);
     if (shortCheck.width !== 480 || shortCheck.height !== 854 || shortCheck.duration < 29.5 || shortCheck.duration > 40.5 || !shortCheck.audio) {
       return res.status(415).json({ success:false, error:"IGRIS uploads Shorts only: MP4 must be vertical 9:16, 30–40 seconds, and contain spoken audio. This file was rejected." });
     }
