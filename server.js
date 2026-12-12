@@ -9,6 +9,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const sharp = require("sharp");
+const { EdgeTTS } = require("node-edge-tts");
 const ffmpegPath = require("ffmpeg-static");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
@@ -20,7 +21,7 @@ const PORT = process.env.PORT || 3000;
 // GitHub Pages dashboard calls this API from a different origin.
 // Reflect the requesting origin; no cookies or credentialed CORS are used.
 const allowedOrigin = new URL(process.env.FRONTEND_URL || "https://fluker1144-alt.github.io/igris-ai-manager/").origin;
-app.use(cors({ origin: (origin, callback) => callback(null, !origin || origin === allowedOrigin), methods: ["GET", "POST", "PUT", "OPTIONS"], allowedHeaders: ["Content-Type", "Authorization"] }));
+app.use(cors({ origin: (origin, callback) => callback(null, !origin || origin === allowedOrigin), methods: ["GET", "POST", "PUT", "OPTIONS"], allowedHeaders: ["Content-Type", "Authorization"], exposedHeaders: ["X-IGRIS-Stock-Credits"] }));
 
 app.use(express.json({ limit: "5mb" }));
 
@@ -359,6 +360,97 @@ app.get("/api/production/thumbnail", requireOwnerSession, async (req, res) => {
   } catch (err) {
     console.error("Thumbnail generation failed:", err.message);
     res.status(500).json({ success:false, error:"Thumbnail generation failed on the server." });
+  }
+});
+
+
+
+// Free-first production: openly licensed Wikimedia Commons video + Microsoft Edge online TTS.
+// This uses CPU-only FFmpeg; it is not generative AI footage and the free TTS service is availability-dependent.
+app.post("/api/production/render-free", requireOwnerSession, async (req, res) => {
+  const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "igris-free-"));
+  try {
+    const title = String(req.body.title || "IGRIS Original Film").slice(0, 100);
+    const content = String(req.body.content || "").slice(0, 30000);
+    const language = String(req.body.language || "Hindi and English");
+    const match = content.match(/(?:COMPLETE VOICEOVER SCRIPT|VOICEOVER SCRIPT)\s*:?\s*([\s\S]*?)(?=\n\s*(?:7\.?\s*)?(?:FIVE YOUTUBE TITLE OPTIONS|YOUTUBE TITLE)|$)/i);
+    const voiceover = String(req.body.voiceover || (match ? match[1] : "")).trim().slice(0, 4000);
+    const query = String(req.body.query || title).replace(/[^\p{L}\p{N}\s-]/gu, " ").trim().slice(0, 100);
+    if (voiceover.length < 40) return res.status(422).json({ success:false, error:"A complete voiceover script is required (at least 40 characters)." });
+    if (!query) return res.status(400).json({ success:false, error:"A stock-footage search topic is required." });
+
+    const voice = /hindi/i.test(language) ? "hi-IN-MadhurNeural" : "en-GB-RyanNeural";
+    const lang = /hindi/i.test(language) ? "hi-IN" : "en-GB";
+    const tts = new EdgeTTS({ voice, lang, outputFormat:"audio-24khz-96kbitrate-mono-mp3", timeout:90000 });
+    const narrationPath = path.join(workDir, "narration.mp3");
+    await tts.ttsPromise(voiceover, narrationPath);
+
+    const searchUrl = new URL("https://commons.wikimedia.org/w/api.php");
+    searchUrl.search = new URLSearchParams({
+      action:"query", generator:"search", gsrsearch: query + " filetype:video",
+      gsrnamespace:"6", gsrlimit:"12", prop:"imageinfo",
+      iiprop:"url|mime|extmetadata", format:"json"
+    }).toString();
+    const searchResponse = await fetch(searchUrl, {
+      headers: { "User-Agent":"IGRIS-AI-Manager/1.0 (free creator video tool)" },
+      signal: AbortSignal.timeout(20000)
+    });
+    if (!searchResponse.ok) throw new Error("Free stock-footage search is temporarily unavailable.");
+    const searchData = await searchResponse.json();
+    const pages = Object.values(searchData.query?.pages || {});
+    const candidates = pages.map(page => {
+      const info = page.imageinfo?.[0] || {};
+      const meta = info.extmetadata || {};
+      const license = String(meta.LicenseShortName?.value || meta.License?.value || "");
+      const clean = value => String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+      return { title: page.title, url: info.url, mime: info.mime || "", license: clean(license), artist: clean(meta.Artist?.value || "Unknown author"), description: clean(meta.ImageDescription?.value || "") };
+    }).filter(item => item.url && item.mime.startsWith("video/") &&
+      /CC0|Public domain|CC BY(?:-| )|CC-BY/i.test(item.license) &&
+      !/NC|NonCommercial|ND|NoDerivatives/i.test(item.license));
+
+    if (!candidates.length) throw new Error("No suitable openly licensed video clips were found for this topic. Try a simpler search topic.");
+    const selected = candidates.slice(0, 4);
+    const normalized = [];
+    const credits = [];
+    for (let i = 0; i < selected.length; i++) {
+      const item = selected[i];
+      const response = await fetch(item.url, { headers: { "User-Agent":"IGRIS-AI-Manager/1.0" }, signal: AbortSignal.timeout(45000) });
+      if (!response.ok) continue;
+      const declared = Number(response.headers.get("content-length") || 0);
+      if (declared > 40 * 1024 * 1024) continue;
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (!bytes.length || bytes.length > 40 * 1024 * 1024) continue;
+      const inputPath = path.join(workDir, "source-" + i);
+      const outputPath = path.join(workDir, "clip-" + i + ".mp4");
+      await fs.promises.writeFile(inputPath, bytes);
+      try {
+        await runFile(ffmpegPath, ["-y","-i",inputPath,"-t","7","-vf","scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=24,setsar=1","-an","-c:v","libx264","-preset","ultrafast","-crf","29","-pix_fmt","yuv420p",outputPath], { timeout:120000, maxBuffer:2*1024*1024 });
+        normalized.push(outputPath);
+        credits.push({ title:item.title.replace(/^File:/,""), author:item.artist, license:item.license, source:item.url });
+      } catch (error) {
+        console.error("Skipping unsupported Commons clip:", error.message);
+      }
+    }
+    if (!normalized.length) throw new Error("The selected free video clips could not be converted on this server. Try another topic.");
+    const listPath = path.join(workDir, "clips.txt");
+    await fs.promises.writeFile(listPath, normalized.map(file => "file '" + file.replace(/'/g, "'\\''") + "'").join("\n"));
+    const joinedPath = path.join(workDir, "joined.mp4");
+    await runFile(ffmpegPath, ["-y","-f","concat","-safe","0","-i",listPath,"-c","copy",joinedPath], { timeout:120000, maxBuffer:2*1024*1024 });
+    const outputPath = path.join(workDir, "igris-free-film.mp4");
+    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-map","0:v:0","-map","1:a:0","-shortest","-c:v","libx264","-preset","ultrafast","-crf","28","-pix_fmt","yuv420p","-c:a","aac","-b:a","128k","-movflags","+faststart",outputPath], { timeout:240000, maxBuffer:2*1024*1024 });
+    const video = await fs.promises.readFile(outputPath);
+    if (!video.length || video.length > 512 * 1024 * 1024) throw new Error("The finished video is empty or exceeds the 512 MB upload limit.");
+    res.set("Content-Type","video/mp4")
+      .set("Content-Length",String(video.length))
+      .set("Content-Disposition",'attachment; filename="igris-free-stock-film.mp4"')
+      .set("X-IGRIS-Stock-Credits",Buffer.from(JSON.stringify(credits)).toString("base64"))
+      .set("X-IGRIS-Production-Type","free-stock-footage-with-ai-narration")
+      .send(video);
+  } catch (err) {
+    console.error("IGRIS free production failed:", err.name || "error", err.message);
+    if (!res.headersSent) res.status(502).json({ success:false, error:err.message || "Free stock video production failed. Try again with a simpler topic." });
+  } finally {
+    fs.promises.rm(workDir, { recursive:true, force:true }).catch(() => {});
   }
 });
 
