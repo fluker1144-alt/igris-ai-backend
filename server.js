@@ -13,6 +13,8 @@ const { EdgeTTS } = require("node-edge-tts");
 const ffmpegPath = require("ffmpeg-static");
 const { execFile } = require("child_process");
 const { promisify } = require("util");
+const { Readable } = require("stream");
+const { pipeline } = require("stream/promises");
 const runFile = promisify(execFile);
 
 const app = express();
@@ -979,13 +981,31 @@ app.post("/api/production/render", requireOwnerSession, async (req, res) => {
     }
     const declaredLength = Number(engineResponse.headers.get("content-length") || 0);
     if (declaredLength > 512 * 1024 * 1024) return res.status(413).json({ success:false, error:"Generated film exceeds the 512 MB upload limit." });
-    const video = Buffer.from(await engineResponse.arrayBuffer());
-    if (!video.length || video.length > 512 * 1024 * 1024) return res.status(413).json({ success:false, error:"Generated film is empty or exceeds the 512 MB upload limit." });
-    res.set("Content-Type", "video/mp4")
-      .set("Content-Length", String(video.length))
-      .set("Content-Disposition", 'attachment; filename="igris-cinematic-film.mp4"')
-      .set("X-IGRIS-Production-Type", "ai-cinematic-with-spoken-audio")
-      .send(video);
+    const tempVideoPath = path.join(os.tmpdir(), "igris-cinematic-" + crypto.randomBytes(12).toString("hex") + ".mp4");
+    try {
+      if (!engineResponse.body) return res.status(502).json({ success:false, error:"The cinematic engine returned an empty response body." });
+      await pipeline(Readable.fromWeb(engineResponse.body), fs.createWriteStream(tempVideoPath));
+      const videoStat = await fs.promises.stat(tempVideoPath);
+      if (!videoStat.size || videoStat.size > 512 * 1024 * 1024) return res.status(413).json({ success:false, error:"Generated film is empty or exceeds the 512 MB upload limit." });
+      const verified = await inspectRenderedMp4(tempVideoPath);
+      res.set("Content-Type", "video/mp4")
+        .set("Content-Length", String(videoStat.size))
+        .set("Content-Disposition", 'attachment; filename="igris-cinematic-film.mp4"')
+        .set("X-IGRIS-Production-Type", "ai-cinematic-with-spoken-audio")
+        .set("X-IGRIS-Video-Duration", verified.duration.toFixed(2))
+        .set("X-IGRIS-Video-Width", String(verified.width))
+        .set("X-IGRIS-Video-Height", String(verified.height))
+        .set("X-IGRIS-Audio-Verified", "true");
+      await new Promise((resolve, reject) => {
+        const output = fs.createReadStream(tempVideoPath);
+        output.on("error", reject);
+        res.on("finish", resolve);
+        res.on("close", resolve);
+        output.pipe(res);
+      });
+    } finally {
+      await fs.promises.unlink(tempVideoPath).catch(() => {});
+    }
   } catch (err) {
     console.error("IGRIS cinematic production failed:", err.message);
     if (!res.headersSent) res.status(502).json({ success:false, error:"Cinematic video generation failed or timed out. Keep the local GPU engine online and try again." });
