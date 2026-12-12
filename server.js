@@ -401,40 +401,40 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
 
     const voice = /hindi/i.test(language) ? "hi-IN-MadhurNeural" : "en-GB-RyanNeural";
     const lang = /hindi/i.test(language) ? "hi-IN" : "en-GB";
-    const tts = new EdgeTTS({ voice, lang, outputFormat:"audio-24khz-96kbitrate-mono-mp3", timeout:90000 });
+    const tts = new EdgeTTS({ voice, lang, outputFormat:"audio-24khz-96kbitrate-mono-mp3", timeout:45000 });
     const narrationPath = path.join(workDir, "narration.mp3");
     await tts.ttsPromise(voiceover, narrationPath);
 
-    // Search exact topic first, then simpler keywords and broad visual subjects.
-    // Commons search may ignore the filetype operator, so retry without it.
+    // Search in parallel so a slow Commons query cannot hold the whole browser request open.
     const clean = value => String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
     const topicWords = (query + " " + title).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
     const stopWords = new Set(["this","that","with","from","your","about","story","film","video","original","complete","youtube","igris","must","before","after","when","where","what","will","their","they","into","over","under","against","hidden","secret"]);
     const keywords = [...new Set(topicWords.filter(word => !stopWords.has(word)))].slice(0, 3);
     const searchTerms = [...new Set([query, keywords.join(" "), title, "nature landscape", "city skyline", "ocean waves"].filter(Boolean))].slice(0, 6);
-    const foundPages = new Map();
-    let searchWorked = false;
-    for (const term of searchTerms) {
-      for (const suffix of [" filetype:video", ""]) {
-        const searchUrl = new URL("https://commons.wikimedia.org/w/api.php");
-        searchUrl.search = new URLSearchParams({
-          action:"query", generator:"search", gsrsearch:(term + suffix).trim(),
-          gsrnamespace:"6", gsrlimit:"20", prop:"imageinfo",
-          iiprop:"url|mime|extmetadata", format:"json"
-        }).toString();
-        const searchResponse = await fetch(searchUrl, {
+    const searchResults = await Promise.all(searchTerms.map(async term => {
+      const searchUrl = new URL("https://commons.wikimedia.org/w/api.php");
+      searchUrl.search = new URLSearchParams({
+        action:"query", generator:"search", gsrsearch:term,
+        gsrnamespace:"6", gsrlimit:"30", prop:"imageinfo",
+        iiprop:"url|mime|extmetadata", format:"json"
+      }).toString();
+      try {
+        const response = await fetch(searchUrl, {
           headers: { "User-Agent":"IGRIS-AI-Manager/1.0 (free creator video tool)" },
-          signal: AbortSignal.timeout(20000)
+          signal: AbortSignal.timeout(12000)
         });
-        if (!searchResponse.ok) continue;
-        searchWorked = true;
-        const searchData = await searchResponse.json();
-        for (const page of Object.values(searchData.query?.pages || {})) {
-          if (page.pageid) foundPages.set(page.pageid, page);
-        }
-        if (foundPages.size >= 40) break;
+        if (!response.ok) return { ok:false, pages:[] };
+        const data = await response.json();
+        return { ok:true, pages:Object.values(data.query?.pages || {}) };
+      } catch (error) {
+        console.warn("Commons search attempt failed:", term, error.name || error.message);
+        return { ok:false, pages:[] };
       }
-      if (foundPages.size >= 40) break;
+    }));
+    const searchWorked = searchResults.some(result => result.ok);
+    const foundPages = new Map();
+    for (const result of searchResults) for (const page of result.pages) {
+      if (page.pageid) foundPages.set(page.pageid, page);
     }
     if (!searchWorked) throw new Error("Wikimedia Commons is temporarily unavailable. Please try video creation again shortly.");
     const candidates = [...foundPages.values()].map(page => {
@@ -447,7 +447,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       !/NC|NonCommercial|ND|NoDerivatives/i.test(item.license));
 
     if (!candidates.length) throw new Error("Wikimedia search returned no reusable video files for this topic. Try again later or choose a broader visual theme such as nature, city, ocean or space.");
-    const selected = candidates.slice(0, 4);
+    const selected = candidates.slice(0, 2);
     const normalized = [];
     const credits = [];
     for (let i = 0; i < selected.length; i++) {
@@ -462,7 +462,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       const outputPath = path.join(workDir, "clip-" + i + ".mp4");
       await fs.promises.writeFile(inputPath, bytes);
       try {
-        await runFile(ffmpegPath, ["-y","-i",inputPath,"-t","7","-vf","scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720,fps=24,setsar=1","-an","-c:v","libx264","-preset","ultrafast","-crf","29","-pix_fmt","yuv420p",outputPath], { timeout:120000, maxBuffer:2*1024*1024 });
+        await runFile(ffmpegPath, ["-y","-i",inputPath,"-t","5","-vf","scale=640:360:force_original_aspect_ratio=increase,crop=640:360,fps=20,setsar=1","-an","-c:v","libx264","-preset","ultrafast","-crf","30","-pix_fmt","yuv420p",outputPath], { timeout:60000, maxBuffer:2*1024*1024 });
         normalized.push(outputPath);
         credits.push({ title:item.title.replace(/^File:/,""), author:item.artist, license:item.license, source:item.url });
       } catch (error) {
@@ -475,7 +475,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const joinedPath = path.join(workDir, "joined.mp4");
     await runFile(ffmpegPath, ["-y","-f","concat","-safe","0","-i",listPath,"-c","copy",joinedPath], { timeout:120000, maxBuffer:2*1024*1024 });
     const outputPath = path.join(workDir, "igris-free-film.mp4");
-    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-map","0:v:0","-map","1:a:0","-shortest","-c:v","libx264","-preset","ultrafast","-crf","28","-pix_fmt","yuv420p","-c:a","aac","-b:a","128k","-movflags","+faststart",outputPath], { timeout:240000, maxBuffer:2*1024*1024 });
+    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-map","0:v:0","-map","1:a:0","-shortest","-c:v","libx264","-preset","ultrafast","-crf","30","-pix_fmt","yuv420p","-c:a","aac","-b:a","96k","-movflags","+faststart",outputPath], { timeout:120000, maxBuffer:2*1024*1024 });
     const video = await fs.promises.readFile(outputPath);
     if (!video.length || video.length > 512 * 1024 * 1024) throw new Error("The finished video is empty or exceeds the 512 MB upload limit.");
     res.set("Content-Type","video/mp4")
