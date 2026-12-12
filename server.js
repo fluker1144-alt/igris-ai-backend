@@ -93,7 +93,7 @@ async function createOwnerSession(email) {
 const videoUpload = multer({ dest: os.tmpdir(), limits: { fileSize: 512 * 1024 * 1024 }, fileFilter: (req, file, cb) => cb(null, /^video\//i.test(file.mimetype) || file.mimetype === "image/png") });
 
 async function requireOwnerSession(req, res, next) {
-  const supplied = String(req.get("authorization") || "").replace(/^Bearer\\s+/i, "").trim();
+  const supplied = String(req.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
   if (!/^[a-f0-9]{64}$/i.test(supplied)) {
     return res.status(401).json({ success: false, error: "Google sign-in required or session expired. Sign in with the owner Google account." });
   }
