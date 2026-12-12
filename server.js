@@ -453,7 +453,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const height = isShort ? 640 : 360;
     const sceneTexts = productionScenes(content).slice(0, 6);
     const sceneQueries = sceneTexts.map((scene, index) => {
-      const words = (scene.replace(/<[^>]*>/g, " ").toLowerCase().match(/[\\p{L}\\p{N}]{4,}/gu) || [])
+      const words = (scene.replace(/<[^>]*>/g, " ").toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [])
         .filter(word => !stopWords.has(word));
       return [...new Set(words)].slice(0, 4).join(" ") || query;
     });
@@ -520,7 +520,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     }
     if (!normalized.length) throw new Error("The selected free video clips could not be converted on this server. Try another topic.");
     const listPath = path.join(workDir, "clips.txt");
-    await fs.promises.writeFile(listPath, normalized.map(file => "file '" + file.replace(/'/g, "'\\''") + "'").join("\\n"));
+    await fs.promises.writeFile(listPath, normalized.map(file => "file '" + file.replace(/'/g, "'\\''") + "'").join("\n"));
     const joinedPath = path.join(workDir, "joined.mp4");
     await runFile(ffmpegPath, ["-y","-f","concat","-safe","0","-i",listPath,"-c","copy",joinedPath], { timeout:120000, maxBuffer:2*1024*1024 });
     const outputPath = path.join(workDir, "igris-free-film.mp4");
