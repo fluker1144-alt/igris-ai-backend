@@ -677,14 +677,14 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
               const record = await metaResponse.json();
               const metadata = record.metadata || {};
               const licenseText = [metadata.licenseurl,metadata.license,metadata.rights].flat().filter(Boolean).join(" ").toLowerCase();
-              const allowedLicense = /creativecommons.org\\/(licenses\\/(by|by-sa)\\/|publicdomain\\/)|creativecommons.org\\/publicdomain|public domain|cc0/.test(licenseText);
+              const allowedLicense = /creativecommons.org\/(licenses\/(by|by-sa)\/|publicdomain\/)|creativecommons.org\/publicdomain|public domain|cc0/.test(licenseText);
               const forbiddenLicense = /non.?commercial|no.?derivatives|all rights reserved|copyright/.test(licenseText);
               if (!allowedLicense || forbiddenLicense) continue;
               const files = (record.files || []).filter(file => {
                 const name = String(file.name || "").toLowerCase();
                 const format = String(file.format || "").toLowerCase();
                 const size = Number(file.size || 0);
-                return (/\\.(mp4|m4v|mov|webm|ogv|avi|mkv)$/.test(name) || ["mpeg4","webm","quicktime","ogg video","matroska"].includes(format))
+                return (/\.(mp4|m4v|mov|webm|ogv|avi|mkv)$/.test(name) || ["mpeg4","webm","quicktime","ogg video","matroska"].includes(format))
                   && size > 100000 && size <= 40 * 1024 * 1024 && !file.source;
               }).sort((a,b)=>Number(a.size||0)-Number(b.size||0));
               const mediaFile = files[0];
