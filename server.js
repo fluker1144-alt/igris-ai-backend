@@ -17,6 +17,7 @@ const runFile = promisify(execFile);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+let freeRenderInProgress = false;
 
 // GitHub Pages dashboard calls this API from a different origin.
 // Reflect the requesting origin; no cookies or credentialed CORS are used.
@@ -453,7 +454,7 @@ async function inspectRenderedMp4(filePath) {
   const duration = Number(durationMatch[1])*3600 + Number(durationMatch[2])*60 + Number(durationMatch[3]);
   const width = Number(videoMatch[1]), height = Number(videoMatch[2]);
   if (duration < 29.5 || duration > 40.5) throw new Error("MP4 verification failed: final duration is " + duration.toFixed(1) + " seconds; IGRIS requires 30-40 seconds.");
-  if (width !== 720 || height !== 1280) throw new Error("MP4 verification failed: expected 720x1280 portrait video, got " + width + "x" + height + ".");
+  if (width !== 480 || height !== 854) throw new Error("MP4 verification failed: expected 480x854 low-memory portrait video, got " + width + "x" + height + ".");
   const handle = await fs.promises.open(filePath,"r");
   const header = Buffer.alloc(12);
   await handle.read(header,0,12,0);
@@ -497,8 +498,11 @@ app.get("/api/production/thumbnail", requireOwnerSession, async (req, res) => {
 // Free-first production: openly licensed Wikimedia Commons video + Microsoft Edge online TTS.
 // This uses CPU-only FFmpeg; it is not generative AI footage and the free TTS service is availability-dependent.
 app.post("/api/production/render-free", requireOwnerSession, async (req, res) => {
-  const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "igris-free-"));
+  if (freeRenderInProgress) return res.status(429).json({ success:false, error:"IGRIS is already rendering a Short. Please wait for that render to finish before starting another." });
+  freeRenderInProgress = true;
+  let workDir;
   try {
+    workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "igris-free-"));
     const title = String(req.body.title || "IGRIS Original Film").slice(0, 100);
     const content = String(req.body.content || "").slice(0, 30000);
     const language = String(req.body.language || "Hindi and English");
@@ -570,8 +574,8 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const stopWords = new Set(["this","that","with","from","your","about","story","film","video","original","complete","youtube","igris","must","before","after","when","where","what","will","their","they","into","over","under","against","hidden","secret"]);
     const keywords = [...new Set(topicWords.filter(word => !stopWords.has(word)))].slice(0, 3);
     const isShort = true;
-    const width = 720;
-    const height = 1280;
+    const width = 480;
+    const height = 854;
     const sceneTexts = productionScenes(content).slice(0, 6);
     const sceneQueries = sceneTexts.map((scene, index) => {
       const words = (scene.replace(/<[^>]*>/g, " ").toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [])
@@ -654,7 +658,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       const outputPath = path.join(workDir, "clip-" + i + ".mp4");
       await fs.promises.writeFile(inputPath, bytes);
       try {
-        const filter = "scale=" + width + ":" + height + ":force_original_aspect_ratio=increase,crop=" + width + ":" + height + ",fps=20,setsar=1";
+        const filter = "scale=" + width + ":" + height + ":force_original_aspect_ratio=increase,crop=" + width + ":" + height + ",fps=15,setsar=1";
         await runFile(ffmpegPath, ["-y","-i",inputPath,"-t","8","-vf",filter,"-an","-c:v","libx264","-preset","ultrafast","-crf","30","-pix_fmt","yuv420p",outputPath], { timeout:60000, maxBuffer:2*1024*1024 });
         normalized.push(outputPath);
         credits.push({ title:item.title.replace(/^File:/,""), author:item.artist, license:item.license, source:item.url });
@@ -894,12 +898,12 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const tempo = narrationDuration / targetDuration;
     if (tempo < 0.75 || tempo > 1.25) throw new Error("Narration timing is outside the 30-40 second production range. Regenerate the Short with a 60-70 word voiceover.");
     await fs.promises.writeFile(subtitlesPath, buildNarrationSrt(voiceover, targetDuration), "utf8");
-    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-i",subtitlesPath,"-map","0:v:0","-map","1:a:0","-map","2:0","-vf","scale=720:1280:force_original_aspect_ratio=increase,crop=720:1280,fps=20,setsar=1,setdar=9/16","-af","atempo="+tempo.toFixed(4),"-t",targetDuration.toFixed(3),"-shortest","-c:v","libx264","-preset","ultrafast","-crf","28","-pix_fmt","yuv420p","-c:a","aac","-b:a","96k","-c:s","mov_text","-metadata:s:s:0","title=Narration captions","-metadata:s:v:0","rotate=0","-movflags","+faststart",outputPath], { timeout:240000, maxBuffer:2*1024*1024 });
+    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-i",subtitlesPath,"-map","0:v:0","-map","1:a:0","-map","2:0","-vf","scale=480:854:force_original_aspect_ratio=increase,crop=480:854,fps=15,setsar=1,setdar=9/16","-af","atempo="+tempo.toFixed(4),"-t",targetDuration.toFixed(3),"-shortest","-c:v","libx264","-preset","ultrafast","-threads","1","-crf","30","-pix_fmt","yuv420p","-c:a","aac","-b:a","96k","-c:s","mov_text","-metadata:s:s:0","title=Narration captions","-metadata:s:v:0","rotate=0","-movflags","+faststart",outputPath], { timeout:240000, maxBuffer:2*1024*1024 });
     const verification = await inspectRenderedMp4(outputPath);
-    const video = await fs.promises.readFile(outputPath);
-    if (!video.length || video.length > 512 * 1024 * 1024) throw new Error("The finished video is empty or exceeds the 512 MB upload limit.");
+    const videoStat = await fs.promises.stat(outputPath);
+    if (!videoStat.size || videoStat.size > 512 * 1024 * 1024) throw new Error("The finished video is empty or exceeds the 512 MB upload limit.");
     res.set("Content-Type","video/mp4")
-      .set("Content-Length",String(video.length))
+      .set("Content-Length",String(videoStat.size))
       .set("Content-Disposition",'attachment; filename="igris-free-stock-film.mp4"')
       .set("X-IGRIS-Stock-Credits",Buffer.from(JSON.stringify(credits)).toString("base64"))
       .set("X-IGRIS-Production-Type",useVisualFallback || !credits.length ? "original-motion-graphics-with-ai-narration" : "free-stock-footage-with-ai-narration")
@@ -907,13 +911,20 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       .set("X-IGRIS-Video-Width",String(verification.width))
       .set("X-IGRIS-Video-Height",String(verification.height))
       .set("X-IGRIS-Audio-Verified","true")
-      .set("X-IGRIS-Visual-Mode",useVisualFallback ? (credits.length ? "licensed-scene-photos" : "animated-scene-cards") : "licensed-video-clips")
-      .send(video);
+      .set("X-IGRIS-Visual-Mode",useVisualFallback ? (credits.length ? "licensed-scene-photos" : "animated-scene-cards") : "licensed-video-clips");
+    await new Promise((resolve,reject)=>{
+      const outputStream=fs.createReadStream(outputPath);
+      outputStream.on("error",reject);
+      res.on("finish",resolve);
+      res.on("close",resolve);
+      outputStream.pipe(res);
+    });
   } catch (err) {
     console.error("IGRIS free production failed:", err.name || "error", err.message);
     if (!res.headersSent) res.status(502).json({ success:false, error:err.message || "Free stock video production failed. Try again with a simpler topic." });
   } finally {
-    fs.promises.rm(workDir, { recursive:true, force:true }).catch(() => {});
+    if (workDir) fs.promises.rm(workDir, { recursive:true, force:true }).catch(() => {});
+    freeRenderInProgress = false;
   }
 });
 
