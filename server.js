@@ -498,6 +498,7 @@ app.get("/api/production/thumbnail", requireOwnerSession, async (req, res) => {
 // Free-first production: openly licensed Wikimedia Commons video + Microsoft Edge online TTS.
 // This uses CPU-only FFmpeg; it is not generative AI footage and the free TTS service is availability-dependent.
 app.post("/api/production/render-free", requireOwnerSession, async (req, res) => {
+  return res.status(410).json({ success:false, code:"CLIP_RENDERER_DISABLED", error:"The stock-clip renderer has been retired because it did not meet IGRIS cinematic quality requirements. Connect a genuine AI video engine to generate this Short. No video was uploaded." });
   if (freeRenderInProgress) return res.status(429).json({ success:false, error:"IGRIS is already rendering a Short. Please wait for that render to finish before starting another." });
   freeRenderInProgress = true;
   let workDir;
@@ -950,7 +951,10 @@ app.post("/api/production/render", requireOwnerSession, async (req, res) => {
       scenes: productionScenes(content),
       voiceover,
       language: String(req.body.language || "Hindi and English").slice(0, 80),
-      aspectRatio: (/^\s*(youtube\s*)?shorts?\s*$/i.test(String(req.body.format || "")) || (/both/i.test(String(req.body.format || "")) && voiceover.split(/\s+/).filter(Boolean).length <= 180)) ? "9:16" : "16:9",
+      aspectRatio: "9:16",
+      targetDurationSeconds: 35,
+      minDurationSeconds: 30,
+      maxDurationSeconds: 40,
       outputFormat: "mp4",
       requireGeneratedFootage: true,
       requireSpokenAudio: true
@@ -1055,7 +1059,10 @@ app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: 
     await uploadHandle.read(uploadHead, 0, 16, 0);
     await uploadHandle.close();
     if (uploadHead.toString("ascii", 4, 8) !== "ftyp") return res.status(415).json({ success:false, error:"The uploaded file is not a valid MP4 video. IGRIS stopped the upload; a thumbnail cannot be uploaded as a film." });
-    await runFile(ffmpegPath, ["-v","error","-i",videoFile.path,"-t","3","-map","0:v:0","-map","0:a:0","-f","null","-"], { timeout:45000, maxBuffer:1024*1024 });
+    const shortCheck = await verifyRenderedMp4(videoFile.path);
+    if (shortCheck.width !== 480 || shortCheck.height !== 854 || shortCheck.duration < 29.5 || shortCheck.duration > 40.5 || !shortCheck.audio) {
+      return res.status(415).json({ success:false, error:"IGRIS uploads Shorts only: MP4 must be vertical 9:16, 30–40 seconds, and contain spoken audio. This file was rejected." });
+    }
     const title = String(req.body.title || "").trim();
     const description = String(req.body.description || "").trim();
     const privacyStatus = String(req.body.privacyStatus || "private");
@@ -1069,7 +1076,7 @@ app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: 
     const result = await youtube.videos.insert({
       part: ["snippet", "status"],
       requestBody: {
-        snippet: { title, description, tags: String(req.body.tags || "").split(",").map(tag => tag.trim()).filter(Boolean).slice(0, 30), categoryId: String(req.body.categoryId || "24").slice(0, 3) },
+        snippet: { title, description: (/#shorts/i.test(description) ? description : (description + "\n\n#Shorts")).slice(0, 5000), tags: String(req.body.tags || "").split(",").map(tag => tag.trim()).filter(Boolean).slice(0, 30), categoryId: String(req.body.categoryId || "24").slice(0, 3) },
         status: { privacyStatus, selfDeclaredMadeForKids: false }
       },
       media: { mimeType: videoFile.mimetype, body: fs.createReadStream(videoFile.path) }
