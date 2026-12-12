@@ -405,30 +405,48 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const narrationPath = path.join(workDir, "narration.mp3");
     await tts.ttsPromise(voiceover, narrationPath);
 
-    const searchUrl = new URL("https://commons.wikimedia.org/w/api.php");
-    searchUrl.search = new URLSearchParams({
-      action:"query", generator:"search", gsrsearch: query + " filetype:video",
-      gsrnamespace:"6", gsrlimit:"12", prop:"imageinfo",
-      iiprop:"url|mime|extmetadata", format:"json"
-    }).toString();
-    const searchResponse = await fetch(searchUrl, {
-      headers: { "User-Agent":"IGRIS-AI-Manager/1.0 (free creator video tool)" },
-      signal: AbortSignal.timeout(20000)
-    });
-    if (!searchResponse.ok) throw new Error("Free stock-footage search is temporarily unavailable.");
-    const searchData = await searchResponse.json();
-    const pages = Object.values(searchData.query?.pages || {});
-    const candidates = pages.map(page => {
+    // Search exact topic first, then simpler keywords and broad visual subjects.
+    // Commons search may ignore the filetype operator, so retry without it.
+    const clean = value => String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
+    const topicWords = (query + " " + title).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
+    const stopWords = new Set(["this","that","with","from","your","about","story","film","video","original","complete","youtube","igris","must","before","after","when","where","what","will","their","they","into","over","under","against","hidden","secret"]);
+    const keywords = [...new Set(topicWords.filter(word => !stopWords.has(word)))].slice(0, 3);
+    const searchTerms = [...new Set([query, keywords.join(" "), title, "nature landscape", "city skyline", "ocean waves"].filter(Boolean))].slice(0, 6);
+    const foundPages = new Map();
+    let searchWorked = false;
+    for (const term of searchTerms) {
+      for (const suffix of [" filetype:video", ""]) {
+        const searchUrl = new URL("https://commons.wikimedia.org/w/api.php");
+        searchUrl.search = new URLSearchParams({
+          action:"query", generator:"search", gsrsearch:(term + suffix).trim(),
+          gsrnamespace:"6", gsrlimit:"20", prop:"imageinfo",
+          iiprop:"url|mime|extmetadata", format:"json"
+        }).toString();
+        const searchResponse = await fetch(searchUrl, {
+          headers: { "User-Agent":"IGRIS-AI-Manager/1.0 (free creator video tool)" },
+          signal: AbortSignal.timeout(20000)
+        });
+        if (!searchResponse.ok) continue;
+        searchWorked = true;
+        const searchData = await searchResponse.json();
+        for (const page of Object.values(searchData.query?.pages || {})) {
+          if (page.pageid) foundPages.set(page.pageid, page);
+        }
+        if (foundPages.size >= 40) break;
+      }
+      if (foundPages.size >= 40) break;
+    }
+    if (!searchWorked) throw new Error("Wikimedia Commons is temporarily unavailable. Please try video creation again shortly.");
+    const candidates = [...foundPages.values()].map(page => {
       const info = page.imageinfo?.[0] || {};
       const meta = info.extmetadata || {};
       const license = String(meta.LicenseShortName?.value || meta.License?.value || "");
-      const clean = value => String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
       return { title: page.title, url: info.url, mime: info.mime || "", license: clean(license), artist: clean(meta.Artist?.value || "Unknown author"), description: clean(meta.ImageDescription?.value || "") };
     }).filter(item => item.url && item.mime.startsWith("video/") &&
       /CC0|Public domain|CC BY(?:-| )|CC-BY/i.test(item.license) &&
       !/NC|NonCommercial|ND|NoDerivatives/i.test(item.license));
 
-    if (!candidates.length) throw new Error("No suitable openly licensed video clips were found for this topic. Try a simpler search topic.");
+    if (!candidates.length) throw new Error("Wikimedia search returned no reusable video files for this topic. Try again later or choose a broader visual theme such as nature, city, ocean or space.");
     const selected = candidates.slice(0, 4);
     const normalized = [];
     const credits = [];
