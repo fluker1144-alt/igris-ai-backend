@@ -119,7 +119,7 @@ async function saveTokens(tokens) {
 }
 
 app.get("/", (req, res) => res.json({ name: "IGRIS AI Manager", status: "Backend running", version: "2.0.0" }));
-app.get("/api/health", (req, res) => res.json({ success: true, youtube: youtubeTokens ? "Connected" : "Not connected", storage: storageReady ? "Verified" : "Not verified", ai: process.env.GEMINI_API_KEY ? "Configured" : "Not configured", videoUpload: Boolean(youtubeTokens), analytics: Boolean(youtubeTokens), publishing: "Approval required", publicAutoPublish: false }));
+app.get("/api/health", (req, res) => res.json({ success: true, youtube: youtubeTokens ? "Connected" : "Not connected", storage: storageReady ? "Verified" : "Not verified", ai: process.env.GEMINI_API_KEY ? "Configured" : "Not configured", videoUpload: Boolean(youtubeTokens), analytics: Boolean(youtubeTokens), publishing: "Approval required", cinematicEngine: process.env.IGRIS_MEDIA_ENGINE_URL ? "Configured" : "Not configured", publicAutoPublish: false }));
 
 app.get("/api/auth/session", requireOwnerSession, (req, res) => {
   res.set("Cache-Control", "no-store").json({ success: true, email: req.ownerEmail, expiresAt: ownerSessions.get(req.ownerSessionToken).expiresAt });
@@ -331,35 +331,62 @@ app.get("/api/production/thumbnail", requireOwnerSession, async (req, res) => {
 });
 
 app.post("/api/production/render", requireOwnerSession, async (req, res) => {
-  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "igris-render-"));
   try {
-    if (!ffmpegPath) return res.status(503).json({ success:false, error:"Video renderer is unavailable in this deployment." });
+    const engineUrl = String(process.env.IGRIS_MEDIA_ENGINE_URL || "").trim().replace(/\\/$/, "");
+    if (!engineUrl) {
+      return res.status(503).json({
+        success: false,
+        code: "CINEMATIC_ENGINE_NOT_CONFIGURED",
+        error: "Real AI video and spoken-audio engine is not connected. The storyboard renderer is disabled so IGRIS cannot upload a slideshow as a finished film. Connect a free self-hosted AI media engine with a GPU, then set IGRIS_MEDIA_ENGINE_URL in Render."
+      });
+    }
     const title = String(req.body.title || "IGRIS ORIGINAL FILM").slice(0, 100);
     const content = String(req.body.content || "").slice(0, 30000);
     if (content.length < 100) return res.status(400).json({ success:false, error:"Generate and save a complete production package first." });
-    const scenes = productionScenes(content);
-    const inputs = [];
-    for (let i = 0; i < scenes.length; i++) {
-      const pngPath = path.join(dir, `scene-${i}.png`);
-      await sharp(Buffer.from(cardSvg(title, scenes[i], i + 1, scenes.length))).png().toFile(pngPath);
-      inputs.push(pngPath);
-    }
-    const output = path.join(dir, "igris-film.mp4");
-    const args = [];
-    for (const file of inputs) args.push("-loop", "1", "-framerate", "30", "-t", "4", "-i", file);
-    const filters = inputs.map((_, i) => `[${i}:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,zoompan=z='min(zoom+0.0007,1.06)':d=1:s=1920x1080:fps=30,setsar=1[v${i}]`).join(";");
-    const concat = inputs.map((_, i) => `[v${i}]`).join("");
-    args.push("-filter_complex", `${filters};${concat}concat=n=${inputs.length}:v=1:a=0[outv]`, "-map", "[outv]", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-y", output);
-    await runFile(ffmpegPath, args, { timeout: 180000, maxBuffer: 10 * 1024 * 1024 });
-    res.set("Content-Type", "video/mp4").set("Content-Disposition", 'attachment; filename="igris-film.mp4"');
-    res.sendFile(output, err => {
-      fs.promises.rm(dir, { recursive:true, force:true }).catch(() => {});
-      if (err) console.error("Rendered video response failed:", err.message);
+    const voiceMatch = content.match(/(?:COMPLETE VOICEOVER SCRIPT|VOICEOVER SCRIPT)\\s*:?\\s*([\\s\\S]*?)(?=\\n\\s*(?:7\\.?\\s*)?(?:FIVE YOUTUBE TITLE OPTIONS|YOUTUBE TITLE)|$)/i);
+    const voiceover = voiceMatch ? voiceMatch[1].trim().slice(0, 12000) : "";
+    if (voiceover.length < 30) return res.status(422).json({ success:false, error:"The AI package does not contain a usable spoken voiceover script. Regenerate the complete package." });
+    const payload = {
+      title,
+      screenplay: content,
+      scenes: productionScenes(content),
+      voiceover,
+      language: String(req.body.language || "Hindi and English").slice(0, 80),
+      aspectRatio: "16:9",
+      outputFormat: "mp4",
+      requireGeneratedFootage: true,
+      requireSpokenAudio: true
+    };
+    const headers = { "Content-Type": "application/json", "Accept": "video/mp4" };
+    if (process.env.IGRIS_MEDIA_ENGINE_TOKEN) headers.Authorization = "Bearer " + process.env.IGRIS_MEDIA_ENGINE_TOKEN;
+    const engineResponse = await fetch(engineUrl + "/generate", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15 * 60 * 1000)
     });
+    if (!engineResponse.ok) {
+      const detail = (await engineResponse.text()).slice(0, 1200);
+      console.error("Cinematic media engine failed:", engineResponse.status, detail);
+      return res.status(502).json({ success:false, error:"The self-hosted cinematic engine failed (" + engineResponse.status + "). Check that its video model, voice model and GPU are ready." });
+    }
+    const contentType = String(engineResponse.headers.get("content-type") || "").toLowerCase();
+    const audioIncluded = String(engineResponse.headers.get("x-igris-audio-included") || "").toLowerCase() === "true";
+    if (!contentType.includes("video/mp4") || !audioIncluded) {
+      return res.status(502).json({ success:false, error:"The media engine did not confirm an MP4 containing spoken audio. IGRIS stopped publishing to avoid uploading an incomplete film." });
+    }
+    const declaredLength = Number(engineResponse.headers.get("content-length") || 0);
+    if (declaredLength > 512 * 1024 * 1024) return res.status(413).json({ success:false, error:"Generated film exceeds the 512 MB upload limit." });
+    const video = Buffer.from(await engineResponse.arrayBuffer());
+    if (!video.length || video.length > 512 * 1024 * 1024) return res.status(413).json({ success:false, error:"Generated film is empty or exceeds the 512 MB upload limit." });
+    res.set("Content-Type", "video/mp4")
+      .set("Content-Length", String(video.length))
+      .set("Content-Disposition", 'attachment; filename="igris-cinematic-film.mp4"')
+      .set("X-IGRIS-Production-Type", "ai-cinematic-with-spoken-audio")
+      .send(video);
   } catch (err) {
-    console.error("IGRIS video render failed:", err.message);
-    await fs.promises.rm(dir, { recursive:true, force:true }).catch(() => {});
-    if (!res.headersSent) res.status(500).json({ success:false, error:"Video rendering failed. Check Render logs and retry with a shorter production package." });
+    console.error("IGRIS cinematic production failed:", err.message);
+    if (!res.headersSent) res.status(502).json({ success:false, error:"Cinematic video generation failed or timed out. Keep the local GPU engine online and try again." });
   }
 });
 
