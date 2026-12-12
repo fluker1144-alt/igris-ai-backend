@@ -783,11 +783,12 @@ app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: 
     if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected." });
     if (!videoFile) return res.status(400).json({ success: false, error: "Choose a video file first." });
     if (!/^video\/mp4$/i.test(videoFile.mimetype)) return res.status(415).json({ success:false, error:"The selected file is not an MP4 video. Choose the rendered IGRIS video, not the thumbnail image." });
-    const uploadHead = await fs.promises.readFile(videoFile.path).then(buf => buf.subarray(0, 16));
-    if (uploadHead.length < 12 || uploadHead.toString("ascii", 4, 8) !== "ftyp") return res.status(415).json({ success:false, error:"The uploaded file is not a valid MP4 video. IGRIS stopped the upload; a thumbnail cannot be uploaded as a film." });
+    const uploadHandle = await fs.promises.open(videoFile.path, "r");
+    const uploadHead = Buffer.alloc(16);
+    await uploadHandle.read(uploadHead, 0, 16, 0);
+    await uploadHandle.close();
+    if (uploadHead.toString("ascii", 4, 8) !== "ftyp") return res.status(415).json({ success:false, error:"The uploaded file is not a valid MP4 video. IGRIS stopped the upload; a thumbnail cannot be uploaded as a film." });
     await runFile(ffmpegPath, ["-v","error","-i",videoFile.path,"-t","3","-map","0:v:0","-map","0:a:0","-f","null","-"], { timeout:45000, maxBuffer:1024*1024 });
-    const mediaDuration = await getMediaDuration(videoFile.path);
-    if (mediaDuration < 5) return res.status(415).json({ success:false, error:"The MP4 is too short to be a finished video. IGRIS blocked the upload." });
     const title = String(req.body.title || "").trim();
     const description = String(req.body.description || "").trim();
     const privacyStatus = String(req.body.privacyStatus || "private");
