@@ -332,7 +332,7 @@ app.get("/api/production/thumbnail", requireOwnerSession, async (req, res) => {
 
 app.post("/api/production/render", requireOwnerSession, async (req, res) => {
   try {
-    const engineUrl = String(process.env.IGRIS_MEDIA_ENGINE_URL || "").trim().replace(/\\/$/, "");
+    const engineUrl = String(process.env.IGRIS_MEDIA_ENGINE_URL || "").trim().replace(/\/$/, "");
     if (!engineUrl) {
       return res.status(503).json({
         success: false,
@@ -343,7 +343,7 @@ app.post("/api/production/render", requireOwnerSession, async (req, res) => {
     const title = String(req.body.title || "IGRIS ORIGINAL FILM").slice(0, 100);
     const content = String(req.body.content || "").slice(0, 30000);
     if (content.length < 100) return res.status(400).json({ success:false, error:"Generate and save a complete production package first." });
-    const voiceMatch = content.match(/(?:COMPLETE VOICEOVER SCRIPT|VOICEOVER SCRIPT)\\s*:?\\s*([\\s\\S]*?)(?=\\n\\s*(?:7\\.?\\s*)?(?:FIVE YOUTUBE TITLE OPTIONS|YOUTUBE TITLE)|$)/i);
+    const voiceMatch = content.match(/(?:COMPLETE VOICEOVER SCRIPT|VOICEOVER SCRIPT)\s*:?\s*([\s\S]*?)(?=\n\s*(?:7\.?\s*)?(?:FIVE YOUTUBE TITLE OPTIONS|YOUTUBE TITLE)|$)/i);
     const voiceover = voiceMatch ? voiceMatch[1].trim().slice(0, 12000) : "";
     if (voiceover.length < 30) return res.status(422).json({ success:false, error:"The AI package does not contain a usable spoken voiceover script. Regenerate the complete package." });
     const payload = {
