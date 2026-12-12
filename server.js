@@ -475,7 +475,8 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const joinedPath = path.join(workDir, "joined.mp4");
     await runFile(ffmpegPath, ["-y","-f","concat","-safe","0","-i",listPath,"-c","copy",joinedPath], { timeout:120000, maxBuffer:2*1024*1024 });
     const outputPath = path.join(workDir, "igris-free-film.mp4");
-    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-map","0:v:0","-map","1:a:0","-shortest","-c:v","libx264","-preset","ultrafast","-crf","30","-pix_fmt","yuv420p","-c:a","aac","-b:a","96k","-movflags","+faststart",outputPath], { timeout:120000, maxBuffer:2*1024*1024 });
+    // The source clip is already normalized H.264. Stream-copy the looping video instead of re-encoding every repeated frame; this keeps long narration renders within the free CPU instance limits.
+    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-map","0:v:0","-map","1:a:0","-shortest","-c:v","copy","-c:a","aac","-b:a","96k","-movflags","+faststart",outputPath], { timeout:120000, maxBuffer:2*1024*1024 });
     const video = await fs.promises.readFile(outputPath);
     if (!video.length || video.length > 512 * 1024 * 1024) throw new Error("The finished video is empty or exceeds the 512 MB upload limit.");
     res.set("Content-Type","video/mp4")
