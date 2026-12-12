@@ -479,13 +479,13 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     if (voiceover.length < 40) return res.status(422).json({ success:false, error:"A complete voiceover script is required (at least 40 characters)." });
     if (!query) return res.status(400).json({ success:false, error:"A stock-footage search topic is required." });
 
-    const voice = /hindi/i.test(language) ? "hi-IN-MadhurNeural" : "en-GB-RyanNeural";
-    const lang = /hindi/i.test(language) ? "hi-IN" : "en-GB";
+    const voice = /hindi/i.test(language) ? "hi-IN-MadhurNeural" : "en-US-ChristopherNeural";
+    const lang = /hindi/i.test(language) ? "hi-IN" : "en-US";
     const narrationPath = path.join(workDir, "narration.mp3");
     let ttsError;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const tts = new EdgeTTS({ voice, lang, outputFormat:"audio-24khz-96kbitrate-mono-mp3", timeout:60000 });
+        const tts = new EdgeTTS({ voice, lang, rate:"-5%", pitch:"-3Hz", volume:"+8%", outputFormat:"audio-48khz-192kbitrate-mono-mp3", timeout:60000 });
         await tts.ttsPromise(voiceover, narrationPath);
         ttsError = null;
         break;
@@ -505,10 +505,9 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const topicWords = (query + " " + title).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
     const stopWords = new Set(["this","that","with","from","your","about","story","film","video","original","complete","youtube","igris","must","before","after","when","where","what","will","their","they","into","over","under","against","hidden","secret"]);
     const keywords = [...new Set(topicWords.filter(word => !stopWords.has(word)))].slice(0, 3);
-    const requestedFormat = String(req.body.format || "");
-    const isShort = /^\s*(youtube\s*)?shorts?\s*$/i.test(requestedFormat) || (/both/i.test(requestedFormat) && voiceover.split(/\s+/).filter(Boolean).length <= 180);
-    const width = isShort ? 360 : 640;
-    const height = isShort ? 640 : 360;
+    const isShort = true;
+    const width = 720;
+    const height = 1280;
     const sceneTexts = productionScenes(content).slice(0, 6);
     const sceneQueries = sceneTexts.map((scene, index) => {
       const words = (scene.replace(/<[^>]*>/g, " ").toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [])
@@ -600,8 +599,10 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       }
     }
     if (!normalized.length) {
-      // CPU-only fallback: use different openly licensed scene photographs with pan/zoom and scene captions.
-      // If no suitable stills exist, use designed scene cards. This is motion-graphics, not generative AI footage.
+      throw new Error("No suitable openly licensed moving video clips were found for this Short. IGRIS stopped rather than creating a poor slideshow. Try another topic later.");
+    }
+    if (false) {
+      // Disabled legacy still-image slideshow fallback.
       const fallbackScenes = sceneTexts.length ? sceneTexts : productionScenes(content);
       let stillIndex = 0;
       for (let i = 0; i < fallbackScenes.length; i++) {
