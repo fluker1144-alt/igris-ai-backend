@@ -295,7 +295,7 @@ function cardSvg(title, body, index, total) {
   </svg>`;
 }
 function productionScenes(content) {
-  const raw = String(content || "").split(/(?=\\b(?:SCENE\\s+\\d+|INT\\.|EXT\\.|SCENE\\s*[-:]))/i).map(x => x.trim()).filter(Boolean);
+  const raw = String(content || "").split(/(?=\b(?:SCENE\s+\d+|INT\.|EXT\.|SCENE\s*[-:]))/i).map(x => x.trim()).filter(Boolean);
   const selected = raw.filter(x => x.length > 80).slice(0, 6);
   if (selected.length) return selected;
   const paragraphs = String(content || "").split(/\\n\\s*\\n/).map(x => x.trim()).filter(x => x.length > 70);
