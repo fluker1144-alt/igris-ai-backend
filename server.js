@@ -467,6 +467,60 @@ app.post("/api/production/render", requireOwnerSession, async (req, res) => {
   }
 });
 
+// YouTube channel and analytics endpoints used by the dashboard.
+app.get("/api/channel", requireOwnerSession, async (req, res) => {
+  try {
+    if (!youtubeTokens) return res.status(401).json({ success:false, error:"YouTube authorization is not connected. Sign in with Google again." });
+    oauth2Client.setCredentials(youtubeTokens);
+    const youtube = google.youtube({ version:"v3", auth:oauth2Client });
+    const result = await youtube.channels.list({ part:["snippet","statistics"], mine:true, maxResults:1 });
+    const item = result.data.items?.[0];
+    if (!item) return res.status(404).json({ success:false, error:"No YouTube channel was found for the connected Google account. Check that this is the channel owner account." });
+    const stats = item.statistics || {};
+    res.set("Cache-Control","no-store").json({ success:true, channel:{
+      id:item.id,
+      title:item.snippet?.title || "YouTube channel",
+      customUrl:item.snippet?.customUrl || "",
+      subscribers:Number(stats.subscriberCount || 0),
+      views:Number(stats.viewCount || 0),
+      videoCount:Number(stats.videoCount || 0)
+    }});
+  } catch (err) {
+    console.error("YouTube channel lookup failed:", err.message);
+    const status = err.code === 401 || err.code === 403 ? 401 : 502;
+    res.status(status).json({ success:false, error:status === 401 ? "Google authorization needs to be refreshed. Sign in with Google again and grant YouTube access." : "YouTube could not return channel details. Please retry." });
+  }
+});
+
+app.get("/api/analytics", requireOwnerSession, async (req, res) => {
+  try {
+    if (!youtubeTokens) return res.status(401).json({ success:false, error:"YouTube authorization is not connected." });
+    oauth2Client.setCredentials(youtubeTokens);
+    const youtubeAnalytics = google.youtubeAnalytics({ version:"v2", auth:oauth2Client });
+    const end = new Date(Date.now() - 86400000);
+    const start = new Date(end.getTime() - 27 * 86400000);
+    const fmt = d => d.toISOString().slice(0,10);
+    const startDate = fmt(start), endDate = fmt(end);
+    const result = await youtubeAnalytics.reports.query({
+      ids:"channel==MINE",
+      startDate,
+      endDate,
+      metrics:"views",
+      dimensions:"day",
+      sort:"day"
+    });
+    res.set("Cache-Control","no-store").json({
+      success:true,
+      period:{ startDate, endDate },
+      columnHeaders:result.data.columnHeaders || [],
+      rows:result.data.rows || []
+    });
+  } catch (err) {
+    console.error("YouTube analytics lookup failed:", err.message);
+    res.status(502).json({ success:false, error:"YouTube Analytics is unavailable for this account or date range." });
+  }
+});
+
 app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: "video", maxCount: 1 }, { name: "thumbnail", maxCount: 1 }]), async (req, res) => {
   const videoFile = req.files?.video?.[0];
   const thumbnailFile = req.files?.thumbnail?.[0];
