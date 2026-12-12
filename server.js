@@ -506,7 +506,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const stopWords = new Set(["this","that","with","from","your","about","story","film","video","original","complete","youtube","igris","must","before","after","when","where","what","will","their","they","into","over","under","against","hidden","secret"]);
     const keywords = [...new Set(topicWords.filter(word => !stopWords.has(word)))].slice(0, 3);
     const requestedFormat = String(req.body.format || "");
-    const isShort = /^\\s*(youtube\\s*)?shorts?\\s*$/i.test(requestedFormat) || (/both/i.test(requestedFormat) && voiceover.split(/\\s+/).filter(Boolean).length <= 180);
+    const isShort = /^\s*(youtube\s*)?shorts?\s*$/i.test(requestedFormat) || (/both/i.test(requestedFormat) && voiceover.split(/\s+/).filter(Boolean).length <= 180);
     const width = isShort ? 360 : 640;
     const height = isShort ? 640 : 360;
     const sceneTexts = productionScenes(content).slice(0, 6);
