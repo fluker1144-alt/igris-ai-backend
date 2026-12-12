@@ -331,8 +331,8 @@ app.post("/api/production/render", requireOwnerKey, async (req, res) => {
     }
     const output = path.join(dir, "igris-film.mp4");
     const args = [];
-    for (const file of inputs) args.push("-loop", "1", "-t", "4", "-i", file);
-    const filters = inputs.map((_, i) => `[${i}:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,zoompan=z='min(zoom+0.0007,1.06)':d=120:s=1920x1080:fps=30,setsar=1[v${i}]`).join(";");
+    for (const file of inputs) args.push("-loop", "1", "-framerate", "30", "-t", "4", "-i", file);
+    const filters = inputs.map((_, i) => `[${i}:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,zoompan=z='min(zoom+0.0007,1.06)':d=1:s=1920x1080:fps=30,setsar=1[v${i}]`).join(";");
     const concat = inputs.map((_, i) => `[v${i}]`).join("");
     args.push("-filter_complex", `${filters};${concat}concat=n=${inputs.length}:v=1:a=0[outv]`, "-map", "[outv]", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-y", output);
     await runFile(ffmpegPath, args, { timeout: 180000, maxBuffer: 10 * 1024 * 1024 });
