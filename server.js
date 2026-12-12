@@ -279,10 +279,47 @@ app.put("/api/projects", requireOwnerSession, async (req, res) => {
   }
 });
 
+function buildOfflinePackage({ idea, language, format, genre, trendContext }) {
+  const seed = String(idea || "An unexpected discovery changes one person's life").trim().slice(0, 500);
+  const short = /short/i.test(format);
+  const title = seed.length > 58 ? seed.slice(0, 55).trim() + "..." : seed;
+  const beats = [
+    ["THE HOOK", "A striking opening image introduces the central mystery. The main character notices one detail that everyone else has ignored. The camera moves slowly closer as the stakes become clear."],
+    ["THE SETUP", "We meet the people and place behind the mystery. A small decision reveals a much larger problem, and the character realises there is no easy way back."],
+    ["THE FIRST TURN", "New evidence changes what the audience thought was true. The character takes a risk, discovers an unexpected ally, and sets a clear plan in motion."],
+    ["THE PRESSURE", "The plan begins to fail. A difficult choice tests the character's courage, while a visual clue quietly points toward the real answer."],
+    ["THE CLIMAX", "The character faces the central challenge directly. Earlier clues now make sense, and a brave decision resolves the main conflict."],
+    ["THE PAYOFF", "The final scene shows the cost of the journey and what has changed. End on one memorable image and a question that invites viewers to discuss the story."]
+  ];
+  const scenes = beats.map((b,i) => "SCENE " + (i+1) + " — " + b[0] + "\nVisual: " + b[1] + "\nVoiceover: " + seed + ". Every choice brings the story closer to its turning point.").join("\n\n");
+  const voice = short
+    ? "Imagine discovering that " + seed + ". At first it seems impossible, but one clue changes everything. The truth is hidden in plain sight. A difficult choice must be made, and there is no time to turn back. What happens next changes the story forever. Would you have made the same decision? Tell us in the comments and follow for the next original story."
+    : ("Imagine a world where " + seed + ". At first, everything appears ordinary. Then one small detail refuses to make sense. Our main character follows that clue, not knowing that it will change everything. " +
+      "The first discovery raises more questions than it answers. People offer easy explanations, but the evidence points in another direction. The character must decide whether to stay safe or take a chance on the truth. " +
+      "As the journey continues, every new clue reveals another layer. An unexpected ally appears, but trust is not easy. The plan seems simple until the pressure rises and an important choice must be made. " +
+      "At the turning point, the character finally understands what has been happening. The answer was closer than anyone imagined. There is only one way forward: face the challenge, accept the consequences, and act with courage. " +
+      "The final decision changes the future. What began as a mystery becomes a lesson about persistence, responsibility, and the power of one choice. The ending leaves one question for the audience: what would you do in the same situation? " +
+      "If this original story kept you watching, share your interpretation in the comments and subscribe for more films, mysteries, and surprising stories.").repeat(2);
+  return [
+    "1 TREND ANGLE\nA story-first take on a durable audience interest. Trend feed supplied: " + (trendContext ? "yes; use as inspiration only." : "no; evergreen angle used."),
+    "2 ORIGINAL TITLE\n" + title,
+    "3 STORY LOGLINE\n" + seed + " — an original " + genre + " story about discovery, difficult choices, and consequences.",
+    "4 FULL SCREENPLAY\n" + scenes,
+    "5 SCENE-BY-SCENE VIDEO PROMPTS\n" + beats.map((b,i) => "Scene " + (i+1) + ": " + b[1] + " Cinematic composition, consistent characters, deliberate camera movement, dramatic lighting, " + (short ? "vertical 9:16, 5–8 seconds." : "widescreen 16:9, 8–12 seconds.") ).join("\n"),
+    "6 COMPLETE VOICEOVER SCRIPT\n" + voice,
+    "7 FIVE YOUTUBE TITLE OPTIONS\n" + title + "\nThe Clue Nobody Noticed\nOne Decision Changed Everything\nThe Mystery Behind " + title + "\nAn Original " + genre + " Story",
+    "8 DESCRIPTION\nAn original " + genre + " story inspired by: " + seed + ". Watch until the end and share your theory. This package uses IGRIS's built-in fallback because the external free AI service was unavailable.",
+    "9 COMMA-SEPARATED TAGS\nIGRIS, original story, " + genre + ", cinematic story, short film, storytelling, mystery, adventure, Hindi film, English film, original content, YouTube video, " + title.replace(/[^\p{L}\p{N} ]/gu,""),
+    "10 HASHTAGS\n#IGRIS #OriginalStory #Cinematic",
+    "11 THUMBNAIL PROMPT\nA dramatic cinematic image representing " + seed + ", high contrast, expressive subject, no logos, clear focal point.",
+    "12 FINAL PRODUCTION CHECKLIST\nConfirm factual claims; review script and pronunciation; check footage rights; review final video and thumbnail before publishing."
+  ].join("\n\n");
+}
+
 app.post("/api/ai/generate", requireOwnerSession, async (req, res) => {
   try {
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) return res.status(503).json({ success: false, error: "AI provider is not configured yet. Add GEMINI_API_KEY in Render Environment to enable real AI generation." });
+
     const kind = String(req.body.kind || "script");
     const idea = String(req.body.idea || "").trim();
     const language = String(req.body.language || "Hindi and English");
@@ -309,7 +346,7 @@ app.post("/api/ai/generate", requireOwnerSession, async (req, res) => {
       "Make the result practical for a small creator and clearly label assumptions."
     ].join("\n\n");
     const preferred = String(process.env.GEMINI_MODEL || "gemini-3.5-flash-lite").trim();
-    const models = [...new Set([preferred, "gemini-3.8-flash"])];
+    const models = apiKey ? [...new Set([preferred, "gemini-3.8-flash"])] : [];
     const failures = [];
     for (const model of models) {
       const endpoint = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(apiKey);
@@ -337,8 +374,9 @@ app.post("/api/ai/generate", requireOwnerSession, async (req, res) => {
         console.warn("Gemini model timed out or failed; trying fallback:", model, requestError.name || "error");
       }
     }
-    console.error("All Gemini models failed:", failures.join("; "));
-    return res.status(503).json({ success: false, error: "The free AI service is currently unavailable. IGRIS tried its fast model and backup model, but neither completed. Please retry later; no incomplete video was created." });
+    console.error("External AI unavailable; using built-in package fallback:", failures.join("; ") || "No API key configured");
+    const fallbackText = buildOfflinePackage({ idea, language, format, genre, trendContext: req.body.trendContext });
+    return res.json({ success: true, kind, text: fallbackText, model: "built-in-fallback", notice: "External AI was unavailable. IGRIS created a structured fallback package; review it carefully before publishing." });
   } catch (err) {
     console.error("IGRIS AI generation error:", err.message);
     res.status(502).json({ success: false, error: "AI generation failed. Please try again." });
