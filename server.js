@@ -21,7 +21,7 @@ const PORT = process.env.PORT || 3000;
 // GitHub Pages dashboard calls this API from a different origin.
 // Reflect the requesting origin; no cookies or credentialed CORS are used.
 const allowedOrigin = new URL(process.env.FRONTEND_URL || "https://fluker1144-alt.github.io/igris-ai-manager/").origin;
-app.use(cors({ origin: (origin, callback) => callback(null, !origin || origin === allowedOrigin), methods: ["GET", "POST", "PUT", "OPTIONS"], allowedHeaders: ["Content-Type", "Authorization"], exposedHeaders: ["X-IGRIS-Stock-Credits", "X-IGRIS-Production-Type", "X-IGRIS-Visual-Mode"] }));
+app.use(cors({ origin: (origin, callback) => callback(null, !origin || origin === allowedOrigin), methods: ["GET", "POST", "PUT", "OPTIONS"], allowedHeaders: ["Content-Type", "Authorization"], exposedHeaders: ["X-IGRIS-Stock-Credits", "X-IGRIS-Production-Type", "X-IGRIS-Visual-Mode", "X-IGRIS-Video-Duration", "X-IGRIS-Video-Width", "X-IGRIS-Video-Height", "X-IGRIS-Audio-Verified"] }));
 
 app.use(express.json({ limit: "5mb" }));
 
@@ -445,9 +445,9 @@ async function getMediaDuration(filePath) {
 
 async function inspectRenderedMp4(filePath) {
   const result = await runFile(ffmpegPath, ["-hide_banner","-i",filePath,"-f","null","-"], { timeout:60000, maxBuffer:4*1024*1024 });
-  const details = String(result.stderr || "") + "\\n" + String(result.stdout || "");
-  const durationMatch = details.match(/Duration:\\s*(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)/);
-  const videoMatch = details.match(/Video:.*?(\\d{2,5})x(\\d{2,5})/s);
+  const details = String(result.stderr || "") + "\n" + String(result.stdout || "");
+  const durationMatch = details.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  const videoMatch = details.match(/Video:.*?(\d{2,5})x(\d{2,5})/s);
   const hasAudio = /Audio:/i.test(details);
   if (!durationMatch || !videoMatch || !hasAudio) throw new Error("MP4 verification failed: the file must contain readable video and spoken-audio streams.");
   const duration = Number(durationMatch[1])*3600 + Number(durationMatch[2])*60 + Number(durationMatch[3]);
