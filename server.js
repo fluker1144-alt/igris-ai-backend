@@ -651,6 +651,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       .set("Content-Disposition",'attachment; filename="igris-free-stock-film.mp4"')
       .set("X-IGRIS-Stock-Credits",Buffer.from(JSON.stringify(credits)).toString("base64"))
       .set("X-IGRIS-Production-Type",useVisualFallback || !credits.length ? "original-motion-graphics-with-ai-narration" : "free-stock-footage-with-ai-narration")
+      .set("X-IGRIS-Visual-Mode",useVisualFallback ? (credits.length ? "licensed-scene-photos" : "animated-scene-cards") : "licensed-video-clips")
       .send(video);
   } catch (err) {
     console.error("IGRIS free production failed:", err.name || "error", err.message);
