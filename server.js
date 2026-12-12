@@ -297,11 +297,12 @@ app.post("/api/ai/generate", requireOwnerSession, async (req, res) => {
     const prompt = [
       "You are IGRIS, a professional original-film and YouTube production assistant.",
       "Create original material only. Do not imitate living artists or existing copyrighted franchises.",
-      "Channel preferences: original cinematic films in Hindi and English; genres include mafia/gangster, action, science fiction, horror, mystery, fantasy, superhero, and adventure.",
+      "Channel strategy: cover a broad mix of original movies, Shorts, episodic series, business and entrepreneurship, money and career education, technology, science, facts, history, travel, culture, entertainment explainers, and timely trend-led topics. Choose the best content category and format from the supplied India trend signals and channel settings. Keep factual topics accurate, distinguish facts from opinion, and do not invent current events or financial claims.",
+      "For entertainment: original cinematic stories in Hindi and English across mafia/gangster, action, science fiction, horror, mystery, fantasy, superhero, and adventure. Sheru Bhai is an original character: a white, muscular, lion-faced trillionaire mafia boss. Use him only when relevant to the idea.",
       "Sheru Bhai is an original character: a white, muscular, lion-faced trillionaire mafia boss. Use him only when relevant to the idea.",
       "Language: " + language + ". Format: " + format + ". Genre: " + genre + ".",
       "Task: " + tasks[kind],
-      "Current India YouTube trend signals (use only for broad themes, do not copy titles, scripts, characters, or thumbnails): " + String(req.body.trendContext || "No trend feed supplied; use broad durable audience interests.").slice(0, 4000),
+      "Current India YouTube trend signals (use only for broad themes, do not copy titles, scripts, characters, or thumbnails; choose an original angle and explain why it fits): " + String(req.body.trendContext || "No trend feed supplied; use broad durable audience interests.").slice(0, 4000),
       "Story idea: " + idea,
       "Make the result practical for a small creator and clearly label any assumptions."
     ].join("\n\n");
