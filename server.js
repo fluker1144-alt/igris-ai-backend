@@ -7,6 +7,12 @@ const { google } = require("googleapis");
 const multer = require("multer");
 const fs = require("fs");
 const os = require("os");
+const path = require("path");
+const sharp = require("sharp");
+const ffmpegPath = require("ffmpeg-static");
+const { execFile } = require("child_process");
+const { promisify } = require("util");
+const runFile = promisify(execFile);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -268,6 +274,77 @@ app.post("/api/ai/generate", requireOwnerKey, async (req, res) => {
   } catch (err) {
     console.error("IGRIS AI generation error:", err.message);
     res.status(502).json({ success: false, error: "AI generation failed or timed out. Try again." });
+  }
+});
+
+
+function xmlSafe(value) {
+  return String(value || "").replace(/[&<>"']/g, ch => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&apos;" }[ch]));
+}
+function cardSvg(title, body, index, total) {
+  const lines = String(body || "").replace(/\\s+/g, " ").trim().slice(0, 420);
+  return `<svg width="1920" height="1080" xmlns="http://www.w3.org/2000/svg">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#080808"/><stop offset="1" stop-color="#300000"/></linearGradient></defs>
+    <rect width="1920" height="1080" fill="url(#g)"/><path d="M0 870 L1920 550 L1920 1080 L0 1080Z" fill="#a00000" opacity=".22"/>
+    <rect x="100" y="100" width="12" height="880" fill="#e00000"/>
+    <text x="160" y="180" fill="#ff2525" font-family="Arial" font-size="32" letter-spacing="8">IGRIS ORIGINAL CINEMA</text>
+    <text x="160" y="390" fill="white" font-family="Arial" font-size="76" font-weight="bold">${xmlSafe(title).slice(0,48)}</text>
+    <foreignObject x="165" y="470" width="1550" height="390"><div xmlns="http://www.w3.org/1999/xhtml" style="color:#eeeeee;font:38px Arial;line-height:1.35">${xmlSafe(lines)}</div></foreignObject>
+    <text x="160" y="970" fill="#aaaaaa" font-family="Arial" font-size="28">SCENE ${index} / ${total}</text>
+    <text x="1720" y="970" text-anchor="end" fill="#ff3030" font-family="Arial" font-size="28">IGRIS AI</text>
+  </svg>`;
+}
+function productionScenes(content) {
+  const raw = String(content || "").split(/(?=\\b(?:SCENE\\s+\\d+|INT\\.|EXT\\.|SCENE\\s*[-:]))/i).map(x => x.trim()).filter(Boolean);
+  const selected = raw.filter(x => x.length > 80).slice(0, 6);
+  if (selected.length) return selected;
+  const paragraphs = String(content || "").split(/\\n\\s*\\n/).map(x => x.trim()).filter(x => x.length > 70);
+  return (paragraphs.length ? paragraphs : ["An original cinematic opening.", "The central conflict rises.", "A decisive confrontation changes everything.", "The story reaches its climax.", "A powerful final image closes the film."]).slice(0, 6);
+}
+
+app.get("/api/production/thumbnail", requireOwnerKey, async (req, res) => {
+  try {
+    const title = String(req.query.title || "IGRIS ORIGINAL FILM").slice(0, 100);
+    const prompt = String(req.query.prompt || "A dramatic cinematic story begins.").slice(0, 500);
+    const svg = cardSvg(title, prompt, 1, 1);
+    const png = await sharp(Buffer.from(svg)).png().toBuffer();
+    res.set("Content-Type", "image/png").set("Cache-Control", "no-store").send(png);
+  } catch (err) {
+    console.error("Thumbnail generation failed:", err.message);
+    res.status(500).json({ success:false, error:"Thumbnail generation failed on the server." });
+  }
+});
+
+app.post("/api/production/render", requireOwnerKey, async (req, res) => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "igris-render-"));
+  try {
+    if (!ffmpegPath) return res.status(503).json({ success:false, error:"Video renderer is unavailable in this deployment." });
+    const title = String(req.body.title || "IGRIS ORIGINAL FILM").slice(0, 100);
+    const content = String(req.body.content || "").slice(0, 30000);
+    if (content.length < 100) return res.status(400).json({ success:false, error:"Generate and save a complete production package first." });
+    const scenes = productionScenes(content);
+    const inputs = [];
+    for (let i = 0; i < scenes.length; i++) {
+      const pngPath = path.join(dir, `scene-${i}.png`);
+      await sharp(Buffer.from(cardSvg(title, scenes[i], i + 1, scenes.length))).png().toFile(pngPath);
+      inputs.push(pngPath);
+    }
+    const output = path.join(dir, "igris-film.mp4");
+    const args = [];
+    for (const file of inputs) args.push("-loop", "1", "-t", "4", "-i", file);
+    const filters = inputs.map((_, i) => `[${i}:v]scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,zoompan=z='min(zoom+0.0007,1.06)':d=120:s=1920x1080:fps=30,setsar=1[v${i}]`).join(";");
+    const concat = inputs.map((_, i) => `[v${i}]`).join("");
+    args.push("-filter_complex", `${filters};${concat}concat=n=${inputs.length}:v=1:a=0[outv]`, "-map", "[outv]", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-y", output);
+    await runFile(ffmpegPath, args, { timeout: 180000, maxBuffer: 10 * 1024 * 1024 });
+    res.set("Content-Type", "video/mp4").set("Content-Disposition", 'attachment; filename="igris-film.mp4"');
+    res.sendFile(output, err => {
+      fs.promises.rm(dir, { recursive:true, force:true }).catch(() => {});
+      if (err) console.error("Rendered video response failed:", err.message);
+    });
+  } catch (err) {
+    console.error("IGRIS video render failed:", err.message);
+    await fs.promises.rm(dir, { recursive:true, force:true }).catch(() => {});
+    if (!res.headersSent) res.status(500).json({ success:false, error:"Video rendering failed. Check Render logs and retry with a shorter production package." });
   }
 });
 
