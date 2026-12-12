@@ -400,6 +400,19 @@ function cardSvg(title, body, index, total) {
     <text x="1720" y="970" text-anchor="end" fill="#ff3030" font-family="Arial" font-size="28">IGRIS AI</text>
   </svg>`;
 }
+function sceneOverlaySvg(title, body, index, total, width, height) {
+  const heading = xmlSafe(String(title || "IGRIS ORIGINAL").slice(0, 52));
+  const caption = xmlSafe(String(body || "").replace(/\\s+/g, " ").trim().slice(0, 180));
+  return `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+    <defs><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity=".08"/><stop offset="1" stop-color="#000" stop-opacity=".88"/></linearGradient></defs>
+    <rect width="${width}" height="${height}" fill="url(#shade)"/>
+    <rect x="22" y="22" width="7" height="${height-44}" fill="#ff2525"/>
+    <text x="48" y="62" fill="#ff3030" font-family="Arial" font-size="18" letter-spacing="3">IGRIS ORIGINAL CINEMA</text>
+    <text x="48" y="${height-116}" fill="#fff" font-family="Arial" font-size="30" font-weight="bold">${heading}</text>
+    <foreignObject x="48" y="${height-100}" width="${width-90}" height="80"><div xmlns="http://www.w3.org/1999/xhtml" style="color:#f5f5f5;font:16px Arial;line-height:1.3">${caption}</div></foreignObject>
+    <text x="${width-30}" y="${height-22}" text-anchor="end" fill="#fff" font-family="Arial" font-size="13">SCENE ${index}/${total}</text>
+  </svg>`;
+}
 function srtTimestamp(seconds) {
   const ms = Math.max(0, Math.round(seconds * 1000));
   const h = Math.floor(ms / 3600000);
@@ -492,7 +505,8 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const topicWords = (query + " " + title).toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
     const stopWords = new Set(["this","that","with","from","your","about","story","film","video","original","complete","youtube","igris","must","before","after","when","where","what","will","their","they","into","over","under","against","hidden","secret"]);
     const keywords = [...new Set(topicWords.filter(word => !stopWords.has(word)))].slice(0, 3);
-    const isShort = /short/i.test(String(req.body.format || ""));
+    const requestedFormat = String(req.body.format || "");
+    const isShort = /^\\s*(youtube\\s*)?shorts?\\s*$/i.test(requestedFormat) || (/both/i.test(requestedFormat) && ((content.match(/\\b[\\p{L}\\p{N}]+\\b/gu) || []).length <= 180));
     const width = isShort ? 360 : 640;
     const height = isShort ? 640 : 360;
     const sceneTexts = productionScenes(content).slice(0, 6);
@@ -540,16 +554,17 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       await new Promise(resolve => setTimeout(resolve, 350));
     }
     if (!searchWorked) throw new Error("Wikimedia Commons is temporarily rate-limited or unavailable. Please wait a few minutes and try again.");
-    const candidates = [...foundPages.values()].map(page => {
+    const mediaCandidates = [...foundPages.values()].map(page => {
       const info = page.imageinfo?.[0] || {};
       const meta = info.extmetadata || {};
       const license = String(meta.LicenseShortName?.value || meta.License?.value || "");
       return { title: page.title, url: info.url, mime: info.mime || "", license: clean(license), artist: clean(meta.Artist?.value || "Unknown author"), description: clean(meta.ImageDescription?.value || "") };
-    }).filter(item => item.url && item.mime.startsWith("video/") &&
+    }).filter(item => item.url &&
       /CC0|Public domain|CC BY(?:-| )|CC-BY/i.test(item.license) &&
       !/NC|NonCommercial|ND|NoDerivatives/i.test(item.license));
-
-    // If Commons has no reusable video, use original animated IGRIS scene cards.
+    const candidates = mediaCandidates.filter(item => item.mime.startsWith("video/"));
+    const stillCandidates = mediaCandidates.filter(item => /^image\\/(jpeg|png|webp)$/i.test(item.mime));
+    // Prefer real moving footage. When Commons has no reusable video, animate distinct licensed scene photographs.
     const useVisualFallback = !candidates.length;
     const selected = useVisualFallback ? [] : candidates.slice(0, 6);
     const normalized = [];
@@ -585,19 +600,38 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       }
     }
     if (!normalized.length) {
-      // CPU-only motion-graphic fallback. These are not generative AI footage.
+      // CPU-only fallback: use different openly licensed scene photographs with pan/zoom and scene captions.
+      // If no suitable stills exist, use designed scene cards. This is motion-graphics, not generative AI footage.
       const fallbackScenes = sceneTexts.length ? sceneTexts : productionScenes(content);
+      let stillIndex = 0;
       for (let i = 0; i < fallbackScenes.length; i++) {
         const imagePath = path.join(workDir, "visual-scene-" + i + ".png");
         const clipPath = path.join(workDir, "visual-clip-" + i + ".mp4");
         const sceneText = String(fallbackScenes[i] || "").replace(/\\s+/g, " ").slice(0, 420);
-        const svg = cardSvg(title, sceneText, i + 1, fallbackScenes.length);
-        await sharp(Buffer.from(svg)).resize(width, height, { fit: "cover" }).png().toFile(imagePath);
+        let background = null;
+        while (stillIndex < stillCandidates.length && !background) {
+          const item = stillCandidates[stillIndex++];
+          try {
+            const imageResponse = await fetch(item.url, { headers: { "User-Agent":"IGRIS-AI-Manager/1.0 (free creator video tool)" }, signal: AbortSignal.timeout(30000) });
+            if (!imageResponse.ok) continue;
+            const bytes = Buffer.from(await imageResponse.arrayBuffer());
+            if (!bytes.length || bytes.length > 8 * 1024 * 1024) continue;
+            background = await sharp(bytes).rotate().resize(width, height, { fit:"cover" }).png().toBuffer();
+            credits.push({ title:item.title.replace(/^File:/,""), author:item.artist, license:item.license, source:item.url });
+          } catch (imageError) { console.warn("Skipping Commons still image:", imageError.message); }
+        }
+        if (background) {
+          const overlay = Buffer.from(sceneOverlaySvg(title, sceneText, i + 1, fallbackScenes.length, width, height));
+          await sharp(background).composite([{ input: overlay }]).png().toFile(imagePath);
+        } else {
+          const svg = cardSvg(title, sceneText, i + 1, fallbackScenes.length);
+          await sharp(Buffer.from(svg)).resize(width, height, { fit:"cover" }).png().toFile(imagePath);
+        }
         const filter = "scale=" + width + ":" + height + ",zoompan=z='min(zoom+0.0007,1.08)':d=160:s=" + width + "x" + height + ":fps=20,setsar=1";
-        await runFile(ffmpegPath, ["-y","-loop","1","-i",imagePath,"-t","8","-vf",filter,"-an","-c:v","libx264","-preset","ultrafast","-crf","30","-pix_fmt","yuv420p",clipPath], { timeout:90000, maxBuffer:2*1024*1024 });
+        await runFile(ffmpegPath, ["-y","-loop","1","-i",imagePath,"-t","8","-vf",filter,"-an","-c:v","libx264","-preset","ultrafast","-crf","27","-pix_fmt","yuv420p",clipPath], { timeout:90000, maxBuffer:2*1024*1024 });
         normalized.push(clipPath);
       }
-      console.warn("IGRIS used animated scene-card fallback because no reusable Commons video was available.");
+      console.warn("IGRIS used animated Commons scene-photo fallback because no reusable Commons video was available.");
     }
     const listPath = path.join(workDir, "clips.txt");
     await fs.promises.writeFile(listPath, normalized.map(file => "file '" + file.replace(/'/g, "'\\''") + "'").join("\n"));
@@ -747,6 +781,9 @@ app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: 
   try {
     if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected." });
     if (!videoFile) return res.status(400).json({ success: false, error: "Choose a video file first." });
+    if (!/^video\\/(mp4|quicktime|webm)$/i.test(videoFile.mimetype)) return res.status(415).json({ success:false, error:"The selected file is not a supported video. Choose the rendered MP4, not the thumbnail image." });
+    const uploadHead = await fs.promises.readFile(videoFile.path).then(buf => buf.subarray(0, 16));
+    if (uploadHead.length < 12 || uploadHead.toString("ascii", 4, 8) !== "ftyp") return res.status(415).json({ success:false, error:"The uploaded file is not a valid MP4 video. IGRIS stopped the upload; a thumbnail cannot be uploaded as a film." });
     const title = String(req.body.title || "").trim();
     const description = String(req.body.description || "").trim();
     const privacyStatus = String(req.body.privacyStatus || "private");
@@ -760,7 +797,7 @@ app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: 
     const result = await youtube.videos.insert({
       part: ["snippet", "status"],
       requestBody: {
-        snippet: { title, description, tags: String(req.body.tags || "").split(",").map(tag => tag.trim()).filter(Boolean).slice(0, 30), categoryId: "24" },
+        snippet: { title, description, tags: String(req.body.tags || "").split(",").map(tag => tag.trim()).filter(Boolean).slice(0, 30), categoryId: String(req.body.categoryId || "24").slice(0, 3) },
         status: { privacyStatus, selfDeclaredMadeForKids: false }
       },
       media: { mimeType: videoFile.mimetype, body: fs.createReadStream(videoFile.path) }
@@ -779,6 +816,8 @@ app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: 
       video: {
         id: result.data.id,
         title: result.data.snippet?.title || title,
+        description: result.data.snippet?.description || description,
+        tags: result.data.snippet?.tags || String(req.body.tags || "").split(",").map(tag => tag.trim()).filter(Boolean).slice(0, 30),
         privacyStatus: result.data.status?.privacyStatus || privacyStatus,
         url: result.data.id ? "https://www.youtube.com/watch?v=" + result.data.id : null
       },
