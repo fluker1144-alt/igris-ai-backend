@@ -108,7 +108,7 @@ async function saveTokens(tokens) {
 app.get("/", (req, res) => res.json({ name: "IGRIS AI Manager", status: "Backend running", version: "2.0.0" }));
 app.get("/api/health", (req, res) => res.json({ success: true, youtube: youtubeTokens ? "Connected" : "Not connected", storage: storageReady ? "Verified" : "Not verified", ai: process.env.GEMINI_API_KEY ? "Configured" : "Not configured", videoUpload: Boolean(youtubeTokens), analytics: Boolean(youtubeTokens), publishing: "Approval required", publicAutoPublish: false }));
 
-app.get("/api/storage-check", async (req, res) => {
+app.get("/api/storage-check", requireOwnerKey, async (req, res) => {
   try {
     const savedTokens = await loadTokens();
     res.json({ success: true, saved: Boolean(savedTokens), decryptable: Boolean(savedTokens), refreshTokenSaved: Boolean(savedTokens?.refresh_token), storage: "Supabase encrypted token record checked" });
@@ -174,7 +174,7 @@ app.put("/api/projects", requireOwnerKey, async (req, res) => {
   }
 });
 
-app.get("/api/channel", async (req, res) => {
+app.get("/api/channel", requireOwnerKey, async (req, res) => {
   if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected" });
   try {
     oauth2Client.setCredentials(youtubeTokens);
@@ -204,7 +204,7 @@ app.get("/api/trends", requireOwnerKey, async (req, res) => {
     res.status(502).json({ success: false, error: "YouTube trend data is temporarily unavailable. Try again later." });
   }
 });
-app.get("/api/analytics", async (req, res) => {
+app.get("/api/analytics", requireOwnerKey, async (req, res) => {
   if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected" });
   try {
     oauth2Client.setCredentials(youtubeTokens);
