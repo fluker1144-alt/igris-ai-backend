@@ -607,7 +607,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       for (let i = 0; i < fallbackScenes.length; i++) {
         const imagePath = path.join(workDir, "visual-scene-" + i + ".png");
         const clipPath = path.join(workDir, "visual-clip-" + i + ".mp4");
-        const sceneText = String(fallbackScenes[i] || "").replace(/\\s+/g, " ").slice(0, 420);
+        const sceneText = String(fallbackScenes[i] || "").replace(/\s+/g, " ").slice(0, 420);
         let background = null;
         while (stillIndex < stillCandidates.length && !background) {
           const item = stillCandidates[stillIndex++];
