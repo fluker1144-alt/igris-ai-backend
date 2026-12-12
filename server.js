@@ -661,7 +661,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
               if (!manifestResponse.ok) continue;
               const manifest = await manifestResponse.json();
               const assetItems = manifest.collection?.items || [];
-              const videoAsset = assetItems.map(entry=>entry.href).filter(href=>typeof href==="string" && /\\.(mp4|mov)$/i.test(href)).sort((a,b)=>a.length-b.length)[0];
+              const videoAsset = assetItems.map(entry=>entry.href).filter(href=>typeof href==="string" && (href.toLowerCase().endsWith(".mp4") || href.toLowerCase().endsWith(".mov"))).sort((a,b)=>a.length-b.length)[0];
               if (!videoAsset) continue;
               const mediaResponse = await fetch(videoAsset,{headers:{"User-Agent":"IGRIS-AI-Manager/1.0"},signal:AbortSignal.timeout(60000)});
               if (!mediaResponse.ok) continue;
