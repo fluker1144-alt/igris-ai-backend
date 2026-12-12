@@ -52,7 +52,6 @@ const oauth2Client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, proces
 
 let youtubeTokens = null;
 let storageReady = false;
-const ownerSessions = new Map();
 const GOOGLE_STATE_TTL_MS = 10 * 60 * 1000;
 
 function createGoogleState() {
@@ -72,19 +71,62 @@ function verifyGoogleState(state) {
   const supplied = Buffer.from(parts[2], "hex");
   return supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected);
 }
-const OWNER_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const OWNER_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const sessionTableUrl = `${supabaseUrl}/rest/v1/igris_owner_sessions`;
+
+function hashOwnerSession(token) {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+async function createOwnerSession(email) {
+  const token = crypto.randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + OWNER_SESSION_TTL_MS).toISOString();
+  const response = await fetch(`${sessionTableUrl}?on_conflict=token_hash`, {
+    method: "POST",
+    headers: supabaseHeaders({ Prefer: "resolution=merge-duplicates,return=minimal" }),
+    body: JSON.stringify({ token_hash: hashOwnerSession(token), email, expires_at: expiresAt, last_seen_at: new Date().toISOString() }),
+    signal: AbortSignal.timeout(10000)
+  });
+  if (!response.ok) throw new Error(`Could not create persistent owner session: ${response.status}`);
+  return { token, expiresAt };
+}
 const videoUpload = multer({ dest: os.tmpdir(), limits: { fileSize: 512 * 1024 * 1024 }, fileFilter: (req, file, cb) => cb(null, /^video\//i.test(file.mimetype) || file.mimetype === "image/png") });
 
-function requireOwnerSession(req, res, next) {
-  const supplied = String(req.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
-  const session = supplied ? ownerSessions.get(supplied) : null;
-  if (!session || session.expiresAt <= Date.now()) {
-    if (supplied) ownerSessions.delete(supplied);
+async function requireOwnerSession(req, res, next) {
+  const supplied = String(req.get("authorization") || "").replace(/^Bearer\\s+/i, "").trim();
+  if (!/^[a-f0-9]{64}$/i.test(supplied)) {
     return res.status(401).json({ success: false, error: "Google sign-in required or session expired. Sign in with the owner Google account." });
   }
-  req.ownerSessionToken = supplied;
-  req.ownerEmail = session.email;
-  next();
+  try {
+    const tokenHash = hashOwnerSession(supplied);
+    const lookup = await fetch(`${sessionTableUrl}?token_hash=eq.${tokenHash}&select=email,expires_at,last_seen_at`, {
+      headers: supabaseHeaders(), signal: AbortSignal.timeout(10000)
+    });
+    if (!lookup.ok) throw new Error(`Persistent session lookup failed: ${lookup.status}`);
+    const rows = await lookup.json();
+    const session = rows[0];
+    if (!session || Date.parse(session.expires_at) <= Date.now()) {
+      return res.status(401).json({ success: false, error: "Google sign-in required or session expired. Sign in with the owner Google account." });
+    }
+    req.ownerSessionToken = supplied;
+    req.ownerEmail = session.email;
+    req.ownerSessionExpiresAt = Date.parse(session.expires_at);
+    if (!session.last_seen_at || Date.now() - Date.parse(session.last_seen_at) > 10 * 24 * 60 * 60 * 1000) {
+      const nextExpiry = new Date(Date.now() + OWNER_SESSION_TTL_MS).toISOString();
+      const touch = await fetch(`${sessionTableUrl}?token_hash=eq.${tokenHash}`, {
+        method: "PATCH",
+        headers: supabaseHeaders({ Prefer: "return=minimal" }),
+        body: JSON.stringify({ expires_at: nextExpiry, last_seen_at: new Date().toISOString() }),
+        signal: AbortSignal.timeout(10000)
+      });
+      if (!touch.ok) throw new Error(`Persistent session renewal failed: ${touch.status}`);
+      req.ownerSessionExpiresAt = Date.parse(nextExpiry);
+    }
+    next();
+  } catch (err) {
+    console.error("Persistent owner session check failed:", err.message);
+    return res.status(503).json({ success: false, error: "Secure login storage is temporarily unavailable. Please try again." });
+  }
 }
 const scopes = [
   "openid",
@@ -173,13 +215,20 @@ app.get("/api/huggingface/check", async (req, res) => {
 });
 
 app.get("/api/auth/session", requireOwnerSession, (req, res) => {
-  res.set("Cache-Control", "no-store").json({ success: true, email: req.ownerEmail, expiresAt: ownerSessions.get(req.ownerSessionToken).expiresAt });
+  res.set("Cache-Control", "no-store").json({ success: true, email: req.ownerEmail, expiresAt: req.ownerSessionExpiresAt });
 });
-app.post("/api/auth/logout", requireOwnerSession, (req, res) => {
-  ownerSessions.delete(req.ownerSessionToken);
-  res.json({ success: true });
+app.post("/api/auth/logout", requireOwnerSession, async (req, res) => {
+  try {
+    const response = await fetch(`${sessionTableUrl}?token_hash=eq.${hashOwnerSession(req.ownerSessionToken)}`, {
+      method: "DELETE", headers: supabaseHeaders({ Prefer: "return=minimal" }), signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw new Error(`Persistent logout failed: ${response.status}`);
+    res.json({ success: true });
+  } catch (err) {
+    console.error("Owner logout failed:", err.message);
+    res.status(502).json({ success: false, error: "Could not securely end the session. Please retry." });
+  }
 });
-
 app.get("/api/storage-check", requireOwnerSession, async (req, res) => {
   try {
     const savedTokens = await loadTokens();
@@ -621,10 +670,9 @@ app.get("/auth/google/callback", async (req, res) => {
     await saveTokens(tokens);
     youtubeTokens = tokens;
     oauth2Client.setCredentials(tokens);
-    const sessionToken = crypto.randomBytes(32).toString("hex");
-    ownerSessions.set(sessionToken, { email: signedInEmail, expiresAt: Date.now() + OWNER_SESSION_TTL_MS });
+    const persistentSession = await createOwnerSession(signedInEmail);
     const frontendUrl = new URL(process.env.FRONTEND_URL || "https://fluker1144-alt.github.io/igris-ai-manager/");
-    frontendUrl.hash = "igris_session=" + encodeURIComponent(sessionToken);
+    frontendUrl.hash = "igris_session=" + encodeURIComponent(persistentSession.token);
     res.redirect(303, frontendUrl.toString());
   } catch (err) {
     console.error("Google authorization or storage failed:", err.message);
