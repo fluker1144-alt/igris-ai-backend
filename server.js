@@ -633,6 +633,57 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
         console.error("Skipping unsupported Commons clip:", error.message);
       }
     }
+    // Third free source: NASA Image and Video Library (no API key).
+    // Use NASA-center videos only; reject descriptions indicating third-party/copyright restrictions.
+    if (!normalized.length) {
+      const nasaTerms = [...new Set([...keywords.slice(0,2), "NASA Earth", "NASA science", "NASA wildlife"])].slice(0,4);
+      for (const term of nasaTerms) {
+        if (normalized.length >= 3) break;
+        try {
+          const searchUrl = new URL("https://images-api.nasa.gov/search");
+          searchUrl.search = new URLSearchParams({q:term,media_type:"video",page:"1",page_size:"12"}).toString();
+          const searchResponse = await fetch(searchUrl,{headers:{"User-Agent":"IGRIS-AI-Manager/1.0"},signal:AbortSignal.timeout(25000)});
+          if (!searchResponse.ok) continue;
+          const searchData = await searchResponse.json();
+          const items = searchData.collection?.items || [];
+          for (const item of items) {
+            if (normalized.length >= 3) break;
+            const data = item.data?.[0] || {};
+            const nasaId = String(data.nasa_id || "");
+            const center = String(data.center || "").toUpperCase();
+            const description = String(data.description || "");
+            const titleText = String(data.title || "");
+            if (!nasaId || data.media_type !== "video") continue;
+            if (!["GSFC","JSC","KSC","MSFC","ARC","GRC","LARC","AFRC","NASA HQ"].includes(center)) continue;
+            if (/third.?party|not.?for.?use|copyright|all rights reserved|courtesy of|licensed material|permission required/i.test(description + " " + titleText)) continue;
+            try {
+              const manifestResponse = await fetch("https://images-api.nasa.gov/asset/" + encodeURIComponent(nasaId),{headers:{"User-Agent":"IGRIS-AI-Manager/1.0"},signal:AbortSignal.timeout(25000)});
+              if (!manifestResponse.ok) continue;
+              const manifest = await manifestResponse.json();
+              const assetItems = manifest.collection?.items || [];
+              const videoAsset = assetItems.map(entry=>entry.href).filter(href=>typeof href==="string" && /\\.(mp4|mov)$/i.test(href)).sort((a,b)=>a.length-b.length)[0];
+              if (!videoAsset) continue;
+              const mediaResponse = await fetch(videoAsset,{headers:{"User-Agent":"IGRIS-AI-Manager/1.0"},signal:AbortSignal.timeout(60000)});
+              if (!mediaResponse.ok) continue;
+              const declared = Number(mediaResponse.headers.get("content-length") || 0);
+              if (declared > 40 * 1024 * 1024) continue;
+              const bytes = Buffer.from(await mediaResponse.arrayBuffer());
+              if (!bytes.length || bytes.length > 40 * 1024 * 1024) continue;
+              const inputPath = path.join(workDir,"nasa-source-" + normalized.length);
+              const outputPath = path.join(workDir,"nasa-clip-" + normalized.length + ".mp4");
+              await fs.promises.writeFile(inputPath,bytes);
+              try {
+                const filter = "scale=" + width + ":" + height + ":force_original_aspect_ratio=increase,crop=" + width + ":" + height + ",fps=20,setsar=1";
+                await runFile(ffmpegPath,["-y","-i",inputPath,"-t","8","-vf",filter,"-an","-c:v","libx264","-preset","ultrafast","-crf","30","-pix_fmt","yuv420p",outputPath],{timeout:60000,maxBuffer:2*1024*1024});
+                normalized.push(outputPath);
+                credits.push({title:clean(titleText || nasaId),author:"NASA / " + center,license:"NASA media; subject to NASA media usage guidelines",source:"https://images.nasa.gov/details/" + nasaId});
+                console.log("IGRIS selected NASA video:",nasaId);
+              } catch (clipError) { console.warn("Skipping unsupported NASA video:",clipError.message); }
+            } catch (assetError) { console.warn("NASA asset skipped:",nasaId,assetError.message); }
+          }
+        } catch (nasaError) { console.warn("NASA video search failed:",term,nasaError.message); }
+      }
+    }
     // Second free source: Internet Archive moving-image collection.
     // Keep license checks strict, but tolerate slow Archive metadata endpoints.
     if (!normalized.length) {
