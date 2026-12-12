@@ -306,16 +306,35 @@ app.post("/api/ai/generate", requireOwnerSession, async (req, res) => {
       "Story idea: " + idea,
       "Make the result practical for a small creator and clearly label any assumptions."
     ].join("\n\n");
-    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=" + encodeURIComponent(apiKey), {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.85, maxOutputTokens: 7000 } }),
-      signal: AbortSignal.timeout(90000)
-    });
-    const data = await response.json();
-    if (!response.ok) {
-      console.error("Gemini generation failed:", response.status, JSON.stringify(data).slice(0, 800));
-      return res.status(502).json({ success: false, error: "AI provider request failed. Check the Gemini API key, model availability, and usage limits." });
+    const endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=" + encodeURIComponent(apiKey);
+    const requestBody = JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { temperature: 0.85, maxOutputTokens: 7000 } });
+    let response = null;
+    let data = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        response = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: requestBody,
+          signal: AbortSignal.timeout(25000)
+        });
+        data = await response.json();
+        if (response.ok) break;
+        const retryable = [429, 500, 502, 503, 504].includes(response.status);
+        if (!retryable || attempt === 3) break;
+        console.warn("Gemini temporarily unavailable; retrying attempt", attempt + 1, "after status", response.status);
+      } catch (requestError) {
+        if (attempt === 3) {
+          console.error("Gemini request timed out or failed:", requestError.name || "request error");
+          return res.status(504).json({ success: false, error: "AI generation timed out after retries. Please try again; the free AI provider may be busy." });
+        }
+        console.warn("Gemini request interrupted; retrying attempt", attempt + 1);
+      }
+      await new Promise(resolve => setTimeout(resolve, attempt * 1500));
+    }
+    if (!response || !response.ok) {
+      console.error("Gemini generation failed after retries:", response?.status || "no response", JSON.stringify(data || {}).slice(0, 800));
+      return res.status(502).json({ success: false, error: "The free AI provider is temporarily busy or unavailable after 3 attempts. Please try again shortly." });
     }
     const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("\n").trim();
     if (!text) return res.status(502).json({ success: false, error: "AI returned an empty response. Try again." });
