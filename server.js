@@ -479,26 +479,61 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     if (voiceover.length < 40) return res.status(422).json({ success:false, error:"A complete voiceover script is required (at least 40 characters)." });
     if (!query) return res.status(400).json({ success:false, error:"A stock-footage search topic is required." });
 
-    const voice = /hindi/i.test(language) ? "hi-IN-MadhurNeural" : "en-US-ChristopherNeural";
-    const lang = /hindi/i.test(language) ? "hi-IN" : "en-US";
+    const isHindi = /hindi/i.test(language);
+    const voice = isHindi ? "hi-IN-MadhurNeural" : "en-US-ChristopherNeural";
+    const lang = isHindi ? "hi-IN" : "en-US";
     const narrationPath = path.join(workDir, "narration.mp3");
     let ttsError;
+    // Edge neural TTS supports 24 kHz MP3; unsupported 48 kHz output formats can close
+    // the service websocket with protocol error 1007.
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const tts = new EdgeTTS({ voice, lang, rate:"-5%", pitch:"-3Hz", volume:"+8%", outputFormat:"audio-48khz-192kbitrate-mono-mp3", timeout:60000 });
+        const tts = new EdgeTTS({ voice, lang, rate:"-5%", pitch:"-3Hz", volume:"+8%", outputFormat:"audio-24khz-96kbitrate-mono-mp3", timeout:60000 });
         await tts.ttsPromise(voiceover, narrationPath);
+        const stat = await fs.promises.stat(narrationPath);
+        if (stat.size < 1000) throw new Error("Narration audio was unexpectedly empty.");
         ttsError = null;
         break;
       } catch (error) {
         ttsError = error;
-        const message = String(error.message || error);
-        if (!/429|rate.?limit|too many requests|unexpected server response/i.test(message) || attempt === 2) break;
-        await new Promise(resolve => setTimeout(resolve, 1800 * (attempt + 1)));
+        await fs.promises.rm(narrationPath,{force:true}).catch(()=>{});
+        if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 1200 * (attempt + 1)));
       }
     }
-    if (ttsError) throw new Error(/429|rate.?limit|too many requests|unexpected server response/i.test(String(ttsError.message || ttsError))
-      ? "The free narration service is rate-limited right now. Wait a few minutes before producing another video."
-      : "Free narration could not be created: " + String(ttsError.message || ttsError).slice(0,180));
+    // Backup free narration provider: Google Translate TTS, split into short safe chunks.
+    // This is a fallback voice, not a claim of neural/cinematic voice quality.
+    if (ttsError) {
+      try {
+        const chunks = voiceover.match(/[^.!?。！？]+[.!?。！？]?/g)?.map(x=>x.trim()).filter(Boolean) || [voiceover];
+        const parts = [];
+        let current = "";
+        for (const chunk of chunks) {
+          if ((current + " " + chunk).trim().length > 180 && current) { parts.push(current); current = chunk; }
+          else current = (current + " " + chunk).trim();
+        }
+        if (current) parts.push(current);
+        const audioFiles = [];
+        for (let i=0;i<parts.length;i++) {
+          const url = new URL("https://translate.google.com/translate_tts");
+          url.search = new URLSearchParams({ie:"UTF-8",client:"tw-ob",tl:isHindi?"hi":"en",q:parts[i]}).toString();
+          const response = await fetch(url,{headers:{"User-Agent":"Mozilla/5.0","Referer":"https://translate.google.com/"},signal:AbortSignal.timeout(25000)});
+          if (!response.ok) throw new Error("Backup narration provider returned HTTP "+response.status);
+          const bytes = Buffer.from(await response.arrayBuffer());
+          if (bytes.length < 500) throw new Error("Backup narration returned empty audio.");
+          const file = path.join(workDir,"narration-part-"+i+".mp3");
+          await fs.promises.writeFile(file,bytes);
+          audioFiles.push(file);
+        }
+        const list = path.join(workDir,"narration-parts.txt");
+        await fs.promises.writeFile(list,audioFiles.map(file=>"file '"+file.replace(/'/g,"'\\''")+"'").join("\n"));
+        await runFile(ffmpegPath,["-y","-f","concat","-safe","0","-i",list,"-c","copy",narrationPath],{timeout:90000,maxBuffer:2*1024*1024});
+        const stat = await fs.promises.stat(narrationPath);
+        if (stat.size < 1000) throw new Error("Backup narration audio was unexpectedly empty.");
+        console.warn("IGRIS used backup Google TTS narration after Edge neural TTS failed:",String(ttsError.message||ttsError));
+      } catch (fallbackError) {
+        throw new Error("Both free narration services failed. Neural TTS: "+String(ttsError.message||ttsError).slice(0,100)+". Backup TTS: "+String(fallbackError.message||fallbackError).slice(0,120));
+      }
+    }
 
     // Search in parallel so a slow Commons query cannot hold the whole browser request open.
     const clean = value => String(value || "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
