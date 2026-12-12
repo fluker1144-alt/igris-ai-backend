@@ -52,8 +52,26 @@ const oauth2Client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, proces
 
 let youtubeTokens = null;
 let storageReady = false;
-const pendingStates = new Map();
 const ownerSessions = new Map();
+const GOOGLE_STATE_TTL_MS = 10 * 60 * 1000;
+
+function createGoogleState() {
+  const payload = `${Date.now()}.${crypto.randomBytes(16).toString("hex")}`;
+  const signature = crypto.createHmac("sha256", encryptionKey).update(payload).digest("hex");
+  return `${payload}.${signature}`;
+}
+
+function verifyGoogleState(state) {
+  if (typeof state !== "string") return false;
+  const parts = state.split(".");
+  if (parts.length !== 3 || !/^\d{13}$/.test(parts[0]) || !/^[a-f0-9]{32}$/i.test(parts[1]) || !/^[a-f0-9]{64}$/i.test(parts[2])) return false;
+  const timestamp = Number(parts[0]);
+  if (!Number.isFinite(timestamp) || timestamp > Date.now() + 60000 || Date.now() - timestamp > GOOGLE_STATE_TTL_MS) return false;
+  const payload = `${parts[0]}.${parts[1]}`;
+  const expected = crypto.createHmac("sha256", encryptionKey).update(payload).digest();
+  const supplied = Buffer.from(parts[2], "hex");
+  return supplied.length === expected.length && crypto.timingSafeEqual(supplied, expected);
+}
 const OWNER_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const videoUpload = multer({ dest: os.tmpdir(), limits: { fileSize: 512 * 1024 * 1024 }, fileFilter: (req, file, cb) => cb(null, /^video\//i.test(file.mimetype) || file.mimetype === "image/png") });
 
@@ -576,9 +594,8 @@ app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: 
 });
 
 app.get("/auth/google", (req, res) => {
-  const state = crypto.randomBytes(32).toString("hex");
-  pendingStates.set(state, Date.now());
   if (!process.env.IGRIS_OWNER_EMAIL) return res.status(503).send("IGRIS owner sign-in is not configured.");
+  const state = createGoogleState();
   const authUrl = oauth2Client.generateAuthUrl({ access_type: "offline", prompt: "select_account consent", scope: scopes, state });
   res.redirect(authUrl);
 });
@@ -586,9 +603,8 @@ app.get("/auth/google", (req, res) => {
 app.get("/auth/google/callback", async (req, res) => {
   const { code, state, error } = req.query;
   if (error) return res.status(400).send("Google authorization was not completed.");
-  const createdAt = pendingStates.get(state);
-  pendingStates.delete(state);
-  if (!createdAt || Date.now() - createdAt > 10 * 60 * 1000) return res.status(400).send("Invalid or expired authorization. Please try again.");
+  if (!verifyGoogleState(state)) return res.status(400).send("Invalid or expired authorization. Please start Google login again and complete it in the same browser.");
+
   if (!code) return res.status(400).send("Authorization code missing.");
   try {
     const { tokens } = await oauth2Client.getToken(code);
