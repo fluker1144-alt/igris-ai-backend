@@ -21,7 +21,7 @@ const PORT = process.env.PORT || 3000;
 // GitHub Pages dashboard calls this API from a different origin.
 // Reflect the requesting origin; no cookies or credentialed CORS are used.
 const allowedOrigin = new URL(process.env.FRONTEND_URL || "https://fluker1144-alt.github.io/igris-ai-manager/").origin;
-app.use(cors({ origin: (origin, callback) => callback(null, !origin || origin === allowedOrigin), methods: ["GET", "POST", "PUT", "OPTIONS"], allowedHeaders: ["Content-Type", "Authorization"], exposedHeaders: ["X-IGRIS-Stock-Credits"] }));
+app.use(cors({ origin: (origin, callback) => callback(null, !origin || origin === allowedOrigin), methods: ["GET", "POST", "PUT", "OPTIONS"], allowedHeaders: ["Content-Type", "Authorization"], exposedHeaders: ["X-IGRIS-Stock-Credits", "X-IGRIS-Production-Type", "X-IGRIS-Visual-Mode"] }));
 
 app.use(express.json({ limit: "5mb" }));
 
