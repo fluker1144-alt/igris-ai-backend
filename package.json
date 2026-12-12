@@ -16,6 +16,7 @@
     "googleapis": "^144.0.0",
     "multer": "^2.0.2",
     "ffmpeg-static": "^5.2.0",
-    "sharp": "^0.34.5"
+    "sharp": "^0.34.5",
+    "node-edge-tts": "^1.2.12"
   }
 }
