@@ -400,6 +400,35 @@ function cardSvg(title, body, index, total) {
     <text x="1720" y="970" text-anchor="end" fill="#ff3030" font-family="Arial" font-size="28">IGRIS AI</text>
   </svg>`;
 }
+function srtTimestamp(seconds) {
+  const ms = Math.max(0, Math.round(seconds * 1000));
+  const h = Math.floor(ms / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  const sec = Math.floor((ms % 60000) / 1000);
+  const milli = ms % 1000;
+  return String(h).padStart(2,"0") + ":" + String(m).padStart(2,"0") + ":" + String(sec).padStart(2,"0") + "," + String(milli).padStart(3,"0");
+}
+function buildNarrationSrt(script, durationSeconds) {
+  const words = String(script || "").replace(/\s+/g," ").trim().split(" ").filter(Boolean);
+  if (!words.length || !Number.isFinite(durationSeconds) || durationSeconds <= 0) return "";
+  const chunks = [];
+  for (let i=0; i<words.length; i+=8) chunks.push(words.slice(i,i+8).join(" "));
+  const totalWeight = chunks.reduce((sum, chunk) => sum + chunk.split(" ").length, 0);
+  let elapsed = 0;
+  return chunks.map((chunk,index) => {
+    const weight = chunk.split(" ").length / totalWeight;
+    const start = elapsed;
+    elapsed += durationSeconds * weight;
+    return (index+1) + "\n" + srtTimestamp(start) + " --> " + srtTimestamp(Math.min(durationSeconds, elapsed)) + "\n" + chunk + "\n";
+  }).join("\n");
+}
+async function getMediaDuration(filePath) {
+  const result = await runFile(ffmpegPath, ["-i", filePath, "-f", "null", "-"], { timeout:60000, maxBuffer:2*1024*1024 });
+  const match = String(result.stderr || "").match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  if (!match) throw new Error("Could not read the narration duration for subtitle timing.");
+  return Number(match[1])*3600 + Number(match[2])*60 + Number(match[3]);
+}
+
 function productionScenes(content) {
   const raw = String(content || "").split(/(?=\b(?:SCENE\s+\d+|INT\.|EXT\.|SCENE\s*[-:]))/i).map(x => x.trim()).filter(Boolean);
   const selected = raw.filter(x => x.length > 80).slice(0, 6);
@@ -524,8 +553,12 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
     const joinedPath = path.join(workDir, "joined.mp4");
     await runFile(ffmpegPath, ["-y","-f","concat","-safe","0","-i",listPath,"-c","copy",joinedPath], { timeout:120000, maxBuffer:2*1024*1024 });
     const outputPath = path.join(workDir, "igris-free-film.mp4");
-    // The source clip is already normalized H.264. Stream-copy the looping video instead of re-encoding every repeated frame; this keeps long narration renders within the free CPU instance limits.
-    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-map","0:v:0","-map","1:a:0","-shortest","-c:v","copy","-c:a","aac","-b:a","96k","-movflags","+faststart",outputPath], { timeout:120000, maxBuffer:2*1024*1024 });
+    // Add the exact spoken wording as a selectable caption track without re-encoding the video.
+    const narrationDuration = await getMediaDuration(narrationPath);
+    const subtitlesPath = path.join(workDir, "narration.srt");
+    await fs.promises.writeFile(subtitlesPath, buildNarrationSrt(voiceover, narrationDuration), "utf8");
+    // Repeat the varied scene montage as a sequence for long narration, not one source clip.
+    await runFile(ffmpegPath, ["-y","-stream_loop","-1","-i",joinedPath,"-i",narrationPath,"-i",subtitlesPath,"-map","0:v:0","-map","1:a:0","-map","2:0","-shortest","-c:v","copy","-c:a","aac","-b:a","96k","-c:s","mov_text","-metadata:s:s:0","title=Narration captions","-movflags","+faststart",outputPath], { timeout:180000, maxBuffer:2*1024*1024 });
     const video = await fs.promises.readFile(outputPath);
     if (!video.length || video.length > 512 * 1024 * 1024) throw new Error("The finished video is empty or exceeds the 512 MB upload limit.");
     res.set("Content-Type","video/mp4")
