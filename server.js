@@ -19,7 +19,8 @@ const PORT = process.env.PORT || 3000;
 
 // GitHub Pages dashboard calls this API from a different origin.
 // Reflect the requesting origin; no cookies or credentialed CORS are used.
-app.use(cors({ origin: true }));
+const allowedOrigin = new URL(process.env.FRONTEND_URL || "https://fluker1144-alt.github.io/igris-ai-manager/").origin;
+app.use(cors({ origin: (origin, callback) => callback(null, !origin || origin === allowedOrigin), methods: ["GET", "POST", "PUT", "OPTIONS"], allowedHeaders: ["Content-Type", "Authorization"] }));
 
 app.use(express.json({ limit: "5mb" }));
 
@@ -51,19 +52,25 @@ const oauth2Client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, proces
 let youtubeTokens = null;
 let storageReady = false;
 const pendingStates = new Map();
+const ownerSessions = new Map();
+const OWNER_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const videoUpload = multer({ dest: os.tmpdir(), limits: { fileSize: 512 * 1024 * 1024 }, fileFilter: (req, file, cb) => cb(null, /^video\//i.test(file.mimetype) || file.mimetype === "image/png") });
 
-function requireOwnerKey(req, res, next) {
-  const expected = process.env.IGRIS_OWNER_KEY || "";
-  const supplied = req.get("x-igris-owner-key") || "";
-  const a = Buffer.from(expected);
-  const b = Buffer.from(supplied);
-  if (!expected || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return res.status(401).json({ success: false, error: "Owner authorization required. Enter your IGRIS owner key in the dashboard." });
+function requireOwnerSession(req, res, next) {
+  const supplied = String(req.get("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  const session = supplied ? ownerSessions.get(supplied) : null;
+  if (!session || session.expiresAt <= Date.now()) {
+    if (supplied) ownerSessions.delete(supplied);
+    return res.status(401).json({ success: false, error: "Google sign-in required or session expired. Sign in with the owner Google account." });
   }
+  req.ownerSessionToken = supplied;
+  req.ownerEmail = session.email;
   next();
 }
 const scopes = [
+  "openid",
+  "email",
+  "profile",
   "https://www.googleapis.com/auth/youtube.readonly",
   "https://www.googleapis.com/auth/youtube.upload",
   "https://www.googleapis.com/auth/yt-analytics.readonly"
@@ -114,7 +121,15 @@ async function saveTokens(tokens) {
 app.get("/", (req, res) => res.json({ name: "IGRIS AI Manager", status: "Backend running", version: "2.0.0" }));
 app.get("/api/health", (req, res) => res.json({ success: true, youtube: youtubeTokens ? "Connected" : "Not connected", storage: storageReady ? "Verified" : "Not verified", ai: process.env.GEMINI_API_KEY ? "Configured" : "Not configured", videoUpload: Boolean(youtubeTokens), analytics: Boolean(youtubeTokens), publishing: "Approval required", publicAutoPublish: false }));
 
-app.get("/api/storage-check", requireOwnerKey, async (req, res) => {
+app.get("/api/auth/session", requireOwnerSession, (req, res) => {
+  res.set("Cache-Control", "no-store").json({ success: true, email: req.ownerEmail, expiresAt: ownerSessions.get(req.ownerSessionToken).expiresAt });
+});
+app.post("/api/auth/logout", requireOwnerSession, (req, res) => {
+  ownerSessions.delete(req.ownerSessionToken);
+  res.json({ success: true });
+});
+
+app.get("/api/storage-check", requireOwnerSession, async (req, res) => {
   try {
     const savedTokens = await loadTokens();
     res.json({ success: true, saved: Boolean(savedTokens), decryptable: Boolean(savedTokens), refreshTokenSaved: Boolean(savedTokens?.refresh_token), storage: "Supabase encrypted token record checked" });
@@ -142,7 +157,7 @@ async function ensureProjectsBucket() {
   if (!created.ok && created.status !== 409) throw new Error(`Supabase project bucket creation failed: ${created.status}`);
 }
 
-app.get("/api/projects", requireOwnerKey, async (req, res) => {
+app.get("/api/projects", requireOwnerSession, async (req, res) => {
   try {
     await ensureProjectsBucket();
     const response = await fetch(`${supabaseUrl}/storage/v1/object/${IGRIS_PROJECT_BUCKET}/${IGRIS_PROJECT_OBJECT}`, {
@@ -159,7 +174,7 @@ app.get("/api/projects", requireOwnerKey, async (req, res) => {
   }
 });
 
-app.put("/api/projects", requireOwnerKey, async (req, res) => {
+app.put("/api/projects", requireOwnerSession, async (req, res) => {
   try {
     const projects = req.body?.projects;
     if (!Array.isArray(projects) || projects.length > 100) return res.status(400).json({ success: false, error: "Send a project list containing at most 100 items." });
@@ -180,7 +195,7 @@ app.put("/api/projects", requireOwnerKey, async (req, res) => {
   }
 });
 
-app.get("/api/channel", requireOwnerKey, async (req, res) => {
+app.get("/api/channel", requireOwnerSession, async (req, res) => {
   if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected" });
   try {
     oauth2Client.setCredentials(youtubeTokens);
@@ -197,7 +212,7 @@ app.get("/api/channel", requireOwnerKey, async (req, res) => {
   }
 });
 
-app.get("/api/trends", requireOwnerKey, async (req, res) => {
+app.get("/api/trends", requireOwnerSession, async (req, res) => {
   if (!youtubeTokens) return res.status(401).json({ success: false, error: "Connect YouTube first." });
   try {
     oauth2Client.setCredentials(youtubeTokens);
@@ -210,7 +225,7 @@ app.get("/api/trends", requireOwnerKey, async (req, res) => {
     res.status(502).json({ success: false, error: "YouTube trend data is temporarily unavailable. Try again later." });
   }
 });
-app.get("/api/analytics", requireOwnerKey, async (req, res) => {
+app.get("/api/analytics", requireOwnerSession, async (req, res) => {
   if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected" });
   try {
     oauth2Client.setCredentials(youtubeTokens);
@@ -228,7 +243,7 @@ app.get("/api/analytics", requireOwnerKey, async (req, res) => {
 
 
 
-app.post("/api/ai/generate", requireOwnerKey, async (req, res) => {
+app.post("/api/ai/generate", requireOwnerSession, async (req, res) => {
   try {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) return res.status(503).json({ success: false, error: "AI provider is not configured yet. Add GEMINI_API_KEY in Render Environment to enable real AI generation." });
@@ -302,7 +317,7 @@ function productionScenes(content) {
   return (paragraphs.length ? paragraphs : ["An original cinematic opening.", "The central conflict rises.", "A decisive confrontation changes everything.", "The story reaches its climax.", "A powerful final image closes the film."]).slice(0, 6);
 }
 
-app.get("/api/production/thumbnail", requireOwnerKey, async (req, res) => {
+app.get("/api/production/thumbnail", requireOwnerSession, async (req, res) => {
   try {
     const title = String(req.query.title || "IGRIS ORIGINAL FILM").slice(0, 100);
     const prompt = String(req.query.prompt || "A dramatic cinematic story begins.").slice(0, 500);
@@ -315,7 +330,7 @@ app.get("/api/production/thumbnail", requireOwnerKey, async (req, res) => {
   }
 });
 
-app.post("/api/production/render", requireOwnerKey, async (req, res) => {
+app.post("/api/production/render", requireOwnerSession, async (req, res) => {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "igris-render-"));
   try {
     if (!ffmpegPath) return res.status(503).json({ success:false, error:"Video renderer is unavailable in this deployment." });
@@ -348,7 +363,7 @@ app.post("/api/production/render", requireOwnerKey, async (req, res) => {
   }
 });
 
-app.post("/api/videos/upload", requireOwnerKey, videoUpload.fields([{ name: "video", maxCount: 1 }, { name: "thumbnail", maxCount: 1 }]), async (req, res) => {
+app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: "video", maxCount: 1 }, { name: "thumbnail", maxCount: 1 }]), async (req, res) => {
   const videoFile = req.files?.video?.[0];
   const thumbnailFile = req.files?.thumbnail?.[0];
   const tempPath = videoFile?.path;
@@ -405,7 +420,8 @@ app.post("/api/videos/upload", requireOwnerKey, videoUpload.fields([{ name: "vid
 app.get("/auth/google", (req, res) => {
   const state = crypto.randomBytes(32).toString("hex");
   pendingStates.set(state, Date.now());
-  const authUrl = oauth2Client.generateAuthUrl({ access_type: "offline", prompt: "consent", scope: scopes, state });
+  if (!process.env.IGRIS_OWNER_EMAIL) return res.status(503).send("IGRIS owner sign-in is not configured.");
+  const authUrl = oauth2Client.generateAuthUrl({ access_type: "offline", prompt: "select_account consent", scope: scopes, state });
   res.redirect(authUrl);
 });
 
@@ -418,12 +434,24 @@ app.get("/auth/google/callback", async (req, res) => {
   if (!code) return res.status(400).send("Authorization code missing.");
   try {
     const { tokens } = await oauth2Client.getToken(code);
+    if (!tokens.id_token) throw new Error("Google did not return a verified identity token.");
+    const ticket = await oauth2Client.verifyIdToken({ idToken: tokens.id_token, audience: process.env.GOOGLE_CLIENT_ID });
+    const identity = ticket.getPayload();
+    const ownerEmail = String(process.env.IGRIS_OWNER_EMAIL || "").trim().toLowerCase();
+    const signedInEmail = String(identity?.email || "").trim().toLowerCase();
+    if (!identity?.email_verified || !ownerEmail || signedInEmail !== ownerEmail) {
+      return res.status(403).send("This Google account is not authorized to access IGRIS. Sign in with the approved owner account.");
+    }
     const previousTokens = youtubeTokens || await loadTokens();
     if (!tokens.refresh_token && previousTokens?.refresh_token) tokens.refresh_token = previousTokens.refresh_token;
     await saveTokens(tokens);
     youtubeTokens = tokens;
     oauth2Client.setCredentials(tokens);
-    res.send(`<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="background:#090910;color:white;font-family:Arial;text-align:center;padding:40px"><h2>IGRIS Google Authorization Successful</h2><p>Your encrypted Google tokens were saved.</p><p>YouTube publishing still requires your approval.</p></body></html>`);
+    const sessionToken = crypto.randomBytes(32).toString("hex");
+    ownerSessions.set(sessionToken, { email: signedInEmail, expiresAt: Date.now() + OWNER_SESSION_TTL_MS });
+    const frontendUrl = new URL(process.env.FRONTEND_URL || "https://fluker1144-alt.github.io/igris-ai-manager/");
+    frontendUrl.hash = "igris_session=" + encodeURIComponent(sessionToken);
+    res.redirect(303, frontendUrl.toString());
   } catch (err) {
     console.error("Google authorization or storage failed:", err.message);
     res.status(500).send("Authorization or secure storage failed. Check Render logs.");
