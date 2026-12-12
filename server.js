@@ -402,7 +402,7 @@ function cardSvg(title, body, index, total) {
 }
 function sceneOverlaySvg(title, body, index, total, width, height) {
   const heading = xmlSafe(String(title || "IGRIS ORIGINAL").slice(0, 52));
-  const caption = xmlSafe(String(body || "").replace(/\\s+/g, " ").trim().slice(0, 180));
+  const caption = xmlSafe(String(body || "").replace(/\s+/g, " ").trim().slice(0, 180));
   return `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
     <defs><linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity=".08"/><stop offset="1" stop-color="#000" stop-opacity=".88"/></linearGradient></defs>
     <rect width="${width}" height="${height}" fill="url(#shade)"/>
@@ -563,7 +563,7 @@ app.post("/api/production/render-free", requireOwnerSession, async (req, res) =>
       /CC0|Public domain|CC BY(?:-| )|CC-BY/i.test(item.license) &&
       !/NC|NonCommercial|ND|NoDerivatives/i.test(item.license));
     const candidates = mediaCandidates.filter(item => item.mime.startsWith("video/"));
-    const stillCandidates = mediaCandidates.filter(item => /^image\\/(jpeg|png|webp)$/i.test(item.mime));
+    const stillCandidates = mediaCandidates.filter(item => /^image\/(jpeg|png|webp)$/i.test(item.mime));
     // Prefer real moving footage. When Commons has no reusable video, animate distinct licensed scene photographs.
     const useVisualFallback = !candidates.length;
     const selected = useVisualFallback ? [] : candidates.slice(0, 6);
@@ -683,7 +683,7 @@ app.post("/api/production/render", requireOwnerSession, async (req, res) => {
       scenes: productionScenes(content),
       voiceover,
       language: String(req.body.language || "Hindi and English").slice(0, 80),
-      aspectRatio: /short/i.test(String(req.body.format || "")) ? "9:16" : "16:9",
+      aspectRatio: (/^\s*(youtube\s*)?shorts?\s*$/i.test(String(req.body.format || "")) || (/both/i.test(String(req.body.format || "")) && voiceover.split(/\s+/).filter(Boolean).length <= 180)) ? "9:16" : "16:9",
       outputFormat: "mp4",
       requireGeneratedFootage: true,
       requireSpokenAudio: true
@@ -782,7 +782,7 @@ app.post("/api/videos/upload", requireOwnerSession, videoUpload.fields([{ name: 
   try {
     if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected." });
     if (!videoFile) return res.status(400).json({ success: false, error: "Choose a video file first." });
-    if (!/^video\\/(mp4|quicktime|webm)$/i.test(videoFile.mimetype)) return res.status(415).json({ success:false, error:"The selected file is not a supported video. Choose the rendered MP4, not the thumbnail image." });
+    if (!/^video\/(mp4|quicktime|webm)$/i.test(videoFile.mimetype)) return res.status(415).json({ success:false, error:"The selected file is not a supported video. Choose the rendered MP4, not the thumbnail image." });
     const uploadHead = await fs.promises.readFile(videoFile.path).then(buf => buf.subarray(0, 16));
     if (uploadHead.length < 12 || uploadHead.toString("ascii", 4, 8) !== "ftyp") return res.status(415).json({ success:false, error:"The uploaded file is not a valid MP4 video. IGRIS stopped the upload; a thumbnail cannot be uploaded as a film." });
     const title = String(req.body.title || "").trim();
