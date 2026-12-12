@@ -51,7 +51,7 @@ const oauth2Client = new google.auth.OAuth2(process.env.GOOGLE_CLIENT_ID, proces
 let youtubeTokens = null;
 let storageReady = false;
 const pendingStates = new Map();
-const videoUpload = multer({ dest: os.tmpdir(), limits: { fileSize: 512 * 1024 * 1024 }, fileFilter: (req, file, cb) => cb(null, /^video\//i.test(file.mimetype)) });
+const videoUpload = multer({ dest: os.tmpdir(), limits: { fileSize: 512 * 1024 * 1024 }, fileFilter: (req, file, cb) => cb(null, /^video\//i.test(file.mimetype) || file.mimetype === "image/png") });
 
 function requireOwnerKey(req, res, next) {
   const expected = process.env.IGRIS_OWNER_KEY || "";
@@ -348,11 +348,13 @@ app.post("/api/production/render", requireOwnerKey, async (req, res) => {
   }
 });
 
-app.post("/api/videos/upload", requireOwnerKey, videoUpload.single("video"), async (req, res) => {
-  const tempPath = req.file?.path;
+app.post("/api/videos/upload", requireOwnerKey, videoUpload.fields([{ name: "video", maxCount: 1 }, { name: "thumbnail", maxCount: 1 }]), async (req, res) => {
+  const videoFile = req.files?.video?.[0];
+  const thumbnailFile = req.files?.thumbnail?.[0];
+  const tempPath = videoFile?.path;
   try {
     if (!youtubeTokens) return res.status(401).json({ success: false, error: "YouTube is not connected." });
-    if (!req.file) return res.status(400).json({ success: false, error: "Choose a video file first." });
+    if (!videoFile) return res.status(400).json({ success: false, error: "Choose a video file first." });
     const title = String(req.body.title || "").trim();
     const description = String(req.body.description || "").trim();
     const privacyStatus = String(req.body.privacyStatus || "private");
@@ -369,8 +371,17 @@ app.post("/api/videos/upload", requireOwnerKey, videoUpload.single("video"), asy
         snippet: { title, description, categoryId: "24" },
         status: { privacyStatus, selfDeclaredMadeForKids: false }
       },
-      media: { mimeType: req.file.mimetype, body: fs.createReadStream(req.file.path) }
+      media: { mimeType: videoFile.mimetype, body: fs.createReadStream(videoFile.path) }
     });
+    let thumbnailUploaded = false;
+    if (thumbnailFile && result.data.id) {
+      try {
+        await youtube.thumbnails.set({ videoId: result.data.id, media: { mimeType: "image/png", body: fs.createReadStream(thumbnailFile.path) } });
+        thumbnailUploaded = true;
+      } catch (thumbnailError) {
+        console.error("YouTube thumbnail upload failed:", thumbnailError.message);
+      }
+    }
     res.status(201).json({
       success: true,
       video: {
@@ -379,6 +390,7 @@ app.post("/api/videos/upload", requireOwnerKey, videoUpload.single("video"), asy
         privacyStatus: result.data.status?.privacyStatus || privacyStatus,
         url: result.data.id ? "https://www.youtube.com/watch?v=" + result.data.id : null
       },
+      thumbnailUploaded,
       message: privacyStatus === "public" ? "Video uploaded publicly after owner approval." : "Video uploaded. It is not public."
     });
   } catch (err) {
@@ -386,6 +398,7 @@ app.post("/api/videos/upload", requireOwnerKey, videoUpload.single("video"), asy
     res.status(502).json({ success: false, error: "YouTube upload failed. Check file format, file size, OAuth permissions, and Render logs." });
   } finally {
     if (tempPath) fs.promises.unlink(tempPath).catch(() => {});
+    if (thumbnailFile?.path) fs.promises.unlink(thumbnailFile.path).catch(() => {});
   }
 });
 
